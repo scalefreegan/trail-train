@@ -13,6 +13,7 @@
 // filled by the standing goals (PRD §6). A race fact changes in one JSON file
 // and both prompts change with it.
 
+import { READOUT_LIMITS as L } from "./coach-limits.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { weekdayName } from "./clock.mjs";
@@ -743,9 +744,9 @@ toward target (or the achievable revised trajectory) when the reason no longer h
 When done, respond with ONLY a single JSON object — no prose outside, no markdown fences:
 
 {
-  "summary": "150-250 words. Plain English. Reference SPECIFIC numbers (HRV ms, RHR delta, ACR ratio, miles, vert, run temps / heat index in °F). Tie load, recovery, heat exposure, and block progress together. Calm, direct ultrarunner-coach voice. Address the athlete in second person.",
-  "watch_outs": ["short bullet quoting numbers", ...],     // 0-4 items
-  "recommendations": ["actionable bullet w/ specific session/day", ...],   // 2-5 short-horizon items (next 14 days)
+  "summary": "60-${L.summaryWords} words, four sentences at most, five numbers at most. Plain English. Where load stands, where recovery stands, and what the plan does about it — the three things that matter most this week, nothing else. Calm, direct ultrarunner-coach voice. Address the athlete in second person.",
+  "watch_outs": ["one sentence, ${L.watchOutWords} words at most, one or two numbers", ...],     // 0-${L.watchOuts} items — only what could change the plan
+  "recommendations": ["one sentence, ${L.recommendationWords} words at most: the day, the session, the one constraint that shapes it", ...],   // 2-${L.recommendations} items, next 14 days
   "brief": {                                                // the dashboard's opening screen — read in ten seconds, before anything else
     "headline": "Rest today. The week is done.",            // 8 words or fewer: what to do TODAY, then the state of the week. No numbers.
     "summary": "Two sentences, 45 words at most, two numbers at most: where the athlete stands, and what the next seven days do about it.",
@@ -770,7 +771,7 @@ When done, respond with ONLY a single JSON object — no prose outside, no markd
       "dist_mi": 60,                                        // planned miles for the week (you may adjust from target if recovery/load suggests it)
       "elev_ft": 10800,                                     // planned vert (ft)
       "focus": "8-12 word coaching focus for the week",     // strategic intent, e.g. "B2B long w/ course-specific vert; heat block starts"
-      "key_session": "Sat 16-18 mi / 3,500 ft on home long-route trail, fuel @ 300 kcal/h",  // the one signal workout
+      "key_session": "Sat 16-18 mi / 3,500 ft on home long-route trail, fuel @ 300 kcal/h",  // the one signal workout — length depends on the week, see "For length"
       "quality": 2                                          // # of quality (non-easy) sessions, 1-3
     },
     ...
@@ -791,13 +792,35 @@ Rules:
   convert the text — a pure unit conversion does not count as a plan change.
 - No emojis. No platitudes. Direct, specific, useful.
 
+For length — the athlete has said the readout is overwhelming, so these are hard limits:
+- The word and item limits in the JSON spec above are ceilings, not targets. Shorter is better.
+- Say each thing ONCE. A session described in recommendations is not re-described in summary;
+  a constraint stated in a watch_out is not repeated in a plan block.
+- summary does not list individual runs, dates or calendar events. Those belong to
+  recommendations (the next 14 days) and plan_blocks.
+- key_session, THIS week and NEXT week: one or two sentences, ${L.nearKeyWords} words at most — day, start
+  time, distance and vert, route, effort. Kit lists, fuelling detail and the easy days around
+  it are left out unless one of them is the point of the session.
+- key_session, the four LATER weeks: an outline, ${L.laterKeyWords} words at most — day, distance and vert,
+  route, e.g. "Thu: 18 mi / 2,800 ft, Foothills into Embudo". No start times, no kit, no
+  reasons. The detail is written when that week becomes this week or next.
+- focus stays 8-12 words for every week.
+- Elsewhere this prompt asks you to "note", "flag" or "state your reason" for a change. Do it
+  in a clause, inside these limits. Reasoning that does not fit goes in new_notes, which you
+  will read again next time and the athlete does not have to.
+- The analysis behind the readout is not shortened: read and reason as thoroughly as before.
+  Only what you write down is.
+
 For plan_blocks:
 - Start at the CURRENT week (block.current_week) and emit exactly 6 blocks
   ${focus.plan_horizon}. The current week's block reflects the plan for the REST of
   this week: keep what already happened fixed, plan the remaining days.
 - The base targets are in block.weekly_target. Prior agent decisions are in plan_blocks (top level).
   PREFER continuity — keep prior blocks if they still hold up; revise only what new data
-  justifies. State your reason in summary or new_notes when you change something.
+  justifies. State your reason in new_notes when you change something (and in summary only
+  if it is one of the three things that matter most this week).
+- A prior block written longer than the limits above is REWRITTEN to fit them even when its
+  plan is unchanged — shortening the text does not count as a plan change.
 - ${focus.shape_line}
 - In build weeks (before the taper), when recovery signals allow, at least one key_session
   per 2-3 weeks should be a race-effort simulation or back-to-back long block per the

@@ -1458,7 +1458,7 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
         </div>
 
         {/* mid stats */}
-        <div className="commandbar-mid" style={{ flex: 1 }}>
+        <div className="commandbar-mid">
           <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />
           {race && dleft != null && (
             racePast ? (

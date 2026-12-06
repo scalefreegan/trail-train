@@ -242,3 +242,19 @@ test('with no calendar and no ring, today says so as information and shows how t
   await page.setViewportSize({ width: 320, height: 800 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
+
+test('a running sync never pushes settings off the bar: the mid stats give way, whole', async ({ page }) => {
+  const settings = page.getByRole('button', { name: /settings/i })
+  for (const width of [1201, 1240, 1288]) {
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto('/')
+    await expect(settings).toBeInViewport({ ratio: 1 })
+    await page.getByRole('button', { name: /resync$/i }).first().click()
+    await expect(page.getByRole('button', { name: /syncing/i }).first()).toBeVisible()
+    await expect(settings).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    // the wordmark keeps to one line
+    expect(await page.getByText('Trail Train', { exact: true }).first().evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(30)
+    await expect(page.getByRole('button', { name: /resync$/i }).first()).toBeVisible({ timeout: 30_000 })
+  }
+})
