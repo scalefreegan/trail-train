@@ -21,6 +21,7 @@ import http from "node:http";
 import { exec } from "node:child_process";
 import { readCredentials, loadTokens, saveTokens } from "./google-keys.mjs";
 import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { mapCalendarList } from "./calendar-list.mjs";
 
 // Resolve from the script location, not cwd — `npm run sync:google` executes
 // from web/, where a cwd-relative path would land in web/web/public/.
@@ -186,6 +187,24 @@ async function fetchEvents(token, calId, timeMin, timeMax) {
   return all;
 }
 
+// Every calendar the account can see, so the settings dialog can offer them
+// as switches. Which ones the sync READS is still profile.json calendar_ids.
+async function fetchCalendarList(token) {
+  const all = [];
+  let pageToken;
+  do {
+    const url = new URL(`${API}/users/me/calendarList`);
+    url.searchParams.set("maxResults", "250");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!r.ok) throw new Error(`calendar list fetch failed: ${r.status} ${(await r.text()).slice(0, 240)}`);
+    const data = await r.json();
+    all.push(...(data.items || []));
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return mapCalendarList(all);
+}
+
 function eventStart(ev) { return ev.start?.dateTime || ev.start?.date || null; }
 function eventEnd(ev)   { return ev.end?.dateTime   || ev.end?.date   || null; }
 function isAllDay(ev)   { return !ev.start?.dateTime; }
@@ -198,6 +217,7 @@ function durationMin(ev) {
 
 // Personal calendar config from config/profile.json:
 //   "calendar_ids":      ["primary", "partner@gmail.com", …] — calendars to merge
+//                        (the settings dialog's calendar switches write this)
 //   "calendar_keywords": { "travel": ["alabama"], "family": ["hawthorn"] } — substring rules
 //   "childcare_markers": ["em", "m", "emerson", "h", "hawthorne"] — whole-word day markers
 // Keyword rules are checked before the built-in patterns so personal naming
@@ -273,6 +293,16 @@ async function main() {
     ? String(CAL_ARG).split(",").map((s) => s.trim()).filter(Boolean)
     : calendarIds;
   console.log(`• fetching ${calIds.length} calendar(s) ${timeMin.slice(0,10)} → ${timeMax.slice(0,10)}…`);
+
+  // The list is only for the settings switches — failing to read it must not
+  // cost the events. Left out of the payload, the dialog says to resync.
+  let calendars = null;
+  try {
+    calendars = await fetchCalendarList(token);
+    console.log(`  ✓ account has ${calendars.length} calendar(s)`);
+  } catch (e) {
+    console.warn(`  ✗ ${e.message}`);
+  }
 
   const raw = [];
   for (const calId of calIds) {
@@ -381,6 +411,7 @@ async function main() {
     window: { time_min: timeMin, time_max: timeMax, past_days: PAST_DAYS, future_days: FUTURE_DAYS },
     calendar_id: calIds.join(","),
     calendar_ids: calIds,
+    ...(calendars ? { calendars } : {}),
     summary,
     events,
     upcoming_by_day,

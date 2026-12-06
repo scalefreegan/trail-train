@@ -314,6 +314,12 @@ function googleCal(anchor) {
     window: { time_min: isoAt(anchor, -30, 0), time_max: isoAt(anchor, 45, 0), past_days: 30, future_days: 45 },
     calendar_id: "primary",
     calendar_ids: ["primary"],
+    // every calendar the invented account can see — the settings switches
+    calendars: [
+      { id: "fixture-own-calendar", name: "My calendar", primary: true },
+      { id: "fixture-family-calendar", name: "Family", primary: false },
+      { id: "fixture-work-calendar", name: "Work", primary: false },
+    ],
     summary: {
       total_events: events.length,
       past_events: events.length - upcoming.length,

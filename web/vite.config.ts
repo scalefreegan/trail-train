@@ -993,8 +993,9 @@ function chatApi(): Plugin {
 //                   a coach saveState landing inside it is lost — accepted
 //                   for a single-user local app; scripts/coach.mjs
 //                   symmetrically re-loads before its merge)
-//     profile.json: childcare_markers + calendar_keywords + physiology only
-//                   (calendar_ids etc. are never rewritten)
+//     profile.json: childcare_markers + calendar_keywords + physiology, and
+//                   calendar_ids when the dialog's calendar switches sent
+//                   one (nothing else is rewritten)
 //     goals.json:   the whole generic-mode goals object (PRD §5.3) — it is
 //                   small, wholly settings-owned, and nothing else writes it
 function settingsApi(): Plugin {
@@ -1021,6 +1022,19 @@ function settingsApi(): Plugin {
       return { profile: JSON.parse(fs.readFileSync(path.join(projectRoot, 'config', 'profile.example.json'), 'utf8')), corrupt: false }
     } catch { /* no example either */ }
     return { profile: {}, corrupt: false }
+  }
+
+  // The account's calendars as the last calendar sync listed them
+  // (scripts/sync-google-cal.mjs writes `calendars` into google-cal.json).
+  // null = no sync has listed them yet; the dialog then says to resync.
+  const readAccountCalendars = (): { id: string; name: string; primary: boolean }[] | null => {
+    try {
+      const snap = JSON.parse(fs.readFileSync(path.join(projectRoot, 'web', 'public', 'google-cal.json'), 'utf8'))
+      if (!Array.isArray(snap.calendars)) return null
+      return (snap.calendars as unknown[])
+        .filter((c): c is { id: string; name?: unknown; primary?: unknown } => isPlainObject(c) && typeof c.id === 'string' && !!c.id)
+        .map((c) => ({ id: c.id, name: typeof c.name === 'string' && c.name ? c.name : c.id, primary: c.primary === true }))
+    } catch { return null }
   }
 
   const SECTION_KEYS = ['about_me', 'calendar_conventions', 'training_preferences']
@@ -1054,7 +1068,7 @@ function settingsApi(): Plugin {
       temporary: Record<string, unknown>[]
       knownIds: string[] | null
     }
-    calendar?: { childcare_markers: string[]; calendar_keywords: Record<string, string[]> }
+    calendar?: { childcare_markers: string[]; calendar_keywords: Record<string, string[]>; calendar_ids?: string[] }
     physiology?: Record<string, number>
     goals?: Record<string, unknown>
   } => {
@@ -1124,7 +1138,7 @@ function settingsApi(): Plugin {
       }
       context = { sections, sectionsBaseline, temporary, knownIds: (ctx.known_ids as string[] | undefined) ?? null }
     }
-    let calendar
+    let calendar: { childcare_markers: string[]; calendar_keywords: Record<string, string[]>; calendar_ids?: string[] } | undefined
     if (body.calendar !== undefined) {
       if (!isPlainObject(body.calendar)) return { error: 'calendar: object required' }
       const c = body.calendar as Record<string, unknown>
@@ -1143,6 +1157,18 @@ function settingsApi(): Plugin {
         keywords[cls] = (words as string[]).map((w) => w.trim().toLowerCase()).filter(Boolean)
       }
       calendar = { childcare_markers: normMarkers, calendar_keywords: keywords }
+      // Which calendars the sync reads. Optional: a client that never showed
+      // the switches (or curl) leaves profile.json's list alone. Never empty —
+      // the sync reads an empty list as "primary", which would turn back on
+      // the one calendar the athlete may have just switched off.
+      if (c.calendar_ids !== undefined) {
+        const ids = c.calendar_ids
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100
+          || ids.some((id) => typeof id !== 'string' || !id.trim() || id.length > 300)) {
+          return { error: 'calendar.calendar_ids: 1–100 non-empty calendar ids required — keep at least one calendar on' }
+        }
+        calendar.calendar_ids = [...new Set((ids as string[]).map((id) => id.trim()))]
+      }
     }
     // physiology: the athlete's own numbers (tt-yib.9). A partial block is
     // fine — only the keys sent are written, so a dialog that learns a third
@@ -1250,6 +1276,11 @@ function settingsApi(): Plugin {
               calendar: {
                 childcare_markers: profile.childcare_markers ?? [],
                 calendar_keywords: profile.calendar_keywords ?? {},
+                // what the sync reads now — same fallback as the sync's own
+                calendar_ids: Array.isArray(profile.calendar_ids) && profile.calendar_ids.length
+                  ? (profile.calendar_ids as unknown[]).map(String)
+                  : ['primary'],
+                available: readAccountCalendars(),
               },
               calendar_error: corrupt
                 ? 'config/profile.json exists but failed to parse — calendar edits are disabled until it is fixed by hand'
