@@ -353,7 +353,19 @@ a { color: inherit; }
 }
 .climb-grid > * { background: var(--panel); }
 
-.commandbar-mid { display: flex; align-items: center; gap: 0; }
+/* The mid stats take whatever width is left over and no more. On the one-row
+   desktop bar they wrap inside a box exactly one row tall, so a stat that
+   does not fit drops out WHOLE (onto a hidden second row) instead of pushing
+   settings off the right edge — which is what the sync status and its step
+   marks used to do while a sync ran. */
+.commandbar-mid { display: flex; align-items: center; gap: 0; flex: 1 1 0; min-width: 0; }
+@media (min-width: 1201px) {
+  .commandbar-mid { flex-wrap: wrap; height: 52px; overflow: hidden; }
+  .commandbar-mid > * { height: 52px; }
+  /* a zero-width first item, so even the FIRST stat has something to wrap
+     away from: an only-item-on-its-line never wraps, it would be clipped */
+  .commandbar-mid::before { content: ""; width: 0; height: 52px; }
+}
 
 /* the header row — wordmark+switcher, view chips, mid stats, sync cluster
    — as one nowrap flex row on desktop (unchanged look ≥1201px), wrapping

@@ -24,6 +24,7 @@ import { loadState, saveState, mergeAgentUpdate } from "./state.mjs";
 import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { runClaudeJson, extractJson } from "./agent-run.mjs";
 import { attachBrief } from "./coach-brief.mjs";
+import { capReadout } from "./coach-limits.mjs";
 import { COACH_MODEL, coachFocus, readoutSystemPrompt, chatSystemPrompt } from "./coach-prompt.mjs";
 
 const ROOT = projectRoot();
@@ -176,6 +177,10 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
   // The today view renders `brief` as written, so it is cleaned here or
   // dropped: with no brief the view falls back to the long summary.
   attachBrief(payload, readout.brief, facts.today);
+  // The long readout has limits too (the prompt's "For length"): surplus
+  // bullets are dropped, over-length prose is reported here, not cut.
+  const lengthWarnings = capReadout(payload, { currentWeek: facts.block?.current_week ?? null });
+  for (const w of lengthWarnings) console.warn(`  ⚠ readout over its limit — ${w}`);
 
   await writeJsonAtomic(OUT_PATH, payload);
   await fs.unlink(factsPath).catch(() => {});
@@ -201,14 +206,15 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
   }
 
   console.log(`✓ wrote ${OUT_PATH}  (${elapsed}s · ${numTurns ?? "?"} turns${cost != null ? ` · $${cost.toFixed(4)}` : ""})`);
+  // (the lists as written to coach.json, after the length cap)
   console.log("\n" + (readout.summary || "").trim() + "\n");
-  if (readout.watch_outs?.length) {
+  if (payload.watch_outs?.length) {
     console.log("watch-outs:");
-    for (const w of readout.watch_outs) console.log(`  · ${w}`);
+    for (const w of payload.watch_outs) console.log(`  · ${w}`);
   }
-  if (readout.recommendations?.length) {
+  if (payload.recommendations?.length) {
     console.log("\nrecommendations:");
-    for (const r of readout.recommendations) console.log(`  → ${r}`);
+    for (const r of payload.recommendations) console.log(`  → ${r}`);
   }
 }
 

@@ -1,6 +1,6 @@
 // The coach's short brief — the "today" view's whole diet.
 //
-// The readout's `summary` is 150-250 words of numbers; the today view wants a
+// The readout's `summary` is 60-90 words of numbers; the today view wants a
 // headline, two sentences and one line per day. The agent writes both in the
 // same turn (see the "brief" block in coach-prompt.mjs) and this module is the
 // gate between what it wrote and coach.json: the dashboard renders the brief
