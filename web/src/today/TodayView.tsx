@@ -156,6 +156,14 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
             </button>
           </div>
         )}
+        {/* The ways down, beside the coach's own buttons and as prominent:
+            they are this view's tabs in all but name. */}
+        <nav className="today-nav" aria-label="Go deeper">
+          <span className="eyebrow">Go deeper</span>
+          <button type="button" className="today-btn nav" onClick={onTrends}>Trends</button>
+          <button type="button" className="today-btn nav" onClick={() => onView("training")}>Plan and run log</button>
+          {hasRaceView && <button type="button" className="today-btn nav" onClick={() => onView("race")}>Race plan</button>}
+        </nav>
       </section>
 
       <div className="today-cols">
@@ -265,8 +273,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
         </section>
       </div>
 
-      <div className="today-foot">
-        {race && (
+      {race && (
+        <div className="today-foot">
           <div style={{ flex: "1 1 300px", minWidth: 0 }}>
             <div className="eyebrow">
               {viewing ? "Race on screen · not the training target" : racePast ? "Race day has passed" : "Next race"}
@@ -277,12 +285,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
               {!racePast && ` · ${countdown(daysUntil(race.date))}`}
             </div>
           </div>
-        )}
-        <span className="eyebrow">Go deeper</span>
-        <button type="button" className="today-link" onClick={onTrends}>Trends</button>
-        <button type="button" className="today-link" onClick={() => onView("training")}>Plan and run log</button>
-        {hasRaceView && <button type="button" className="today-link" onClick={() => onView("race")}>Race plan</button>}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
