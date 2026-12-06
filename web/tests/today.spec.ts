@@ -244,17 +244,39 @@ test('with no calendar and no ring, today says so as information and shows how t
 })
 
 test('a running sync never pushes settings off the bar: the mid stats give way, whole', async ({ page }) => {
+  // Hold the sync open (and keep it off the real endpoint): the bar is
+  // measured WHILE the status line and the step marks are on screen.
+  let release = () => {}
+  await page.route('**/api/refresh', async (route) => {
+    await new Promise<void>((resolve) => { release = resolve })
+    await route.abort('failed')
+  })
   const settings = page.getByRole('button', { name: /settings/i })
   for (const width of [1201, 1240, 1288]) {
     await page.setViewportSize({ width, height: 700 })
     await page.goto('/')
     await expect(settings).toBeInViewport({ ratio: 1 })
+    const idleStats = await page.locator('.commandbar-mid > div').count()
+    expect(idleStats).toBeGreaterThan(0)
+
     await page.getByRole('button', { name: /resync$/i }).first().click()
     await expect(page.getByRole('button', { name: /syncing/i }).first()).toBeVisible()
+    await expect(page.locator('.sync-status')).toBeVisible()
     await expect(settings).toBeInViewport({ ratio: 1 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     // the wordmark keeps to one line
     expect(await page.getByText('Trail Train', { exact: true }).first().evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(30)
-    await expect(page.getByRole('button', { name: /resync$/i }).first()).toBeVisible({ timeout: 30_000 })
+    // no stat is left half-shown: each is fully on the bar's one row or fully below it
+    const rows = await page.locator('.commandbar-mid > div').evaluateAll((els) => {
+      const box = els[0].parentElement!.getBoundingClientRect()
+      return els.map((el) => {
+        const r = el.getBoundingClientRect()
+        return r.top >= box.bottom - 1 || (r.right <= box.right + 1 && r.bottom <= box.bottom + 1)
+      })
+    })
+    expect(rows.every(Boolean)).toBe(true)
+
+    release()
+    await expect(page.getByRole('button', { name: /resync$/i }).first()).toBeVisible()
   }
 })

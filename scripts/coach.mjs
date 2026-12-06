@@ -206,14 +206,15 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
   }
 
   console.log(`✓ wrote ${OUT_PATH}  (${elapsed}s · ${numTurns ?? "?"} turns${cost != null ? ` · $${cost.toFixed(4)}` : ""})`);
+  // (the lists as written to coach.json, after the length cap)
   console.log("\n" + (readout.summary || "").trim() + "\n");
-  if (readout.watch_outs?.length) {
+  if (payload.watch_outs?.length) {
     console.log("watch-outs:");
-    for (const w of readout.watch_outs) console.log(`  · ${w}`);
+    for (const w of payload.watch_outs) console.log(`  · ${w}`);
   }
-  if (readout.recommendations?.length) {
+  if (payload.recommendations?.length) {
     console.log("\nrecommendations:");
-    for (const r of readout.recommendations) console.log(`  → ${r}`);
+    for (const r of payload.recommendations) console.log(`  → ${r}`);
   }
 }
 

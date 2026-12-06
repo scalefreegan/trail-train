@@ -805,8 +805,11 @@ For length — the athlete has said the readout is overwhelming, so these are ha
   route, e.g. "Thu: 18 mi / 2,800 ft, Foothills into Embudo". No start times, no kit, no
   reasons. The detail is written when that week becomes this week or next.
 - focus stays 8-12 words for every week.
-- Elsewhere this prompt asks you to "note", "flag" or "state your reason" for a change. Do it
-  in a clause, inside these limits. Reasoning that does not fit goes in new_notes, which you
+- Elsewhere this prompt asks you to "note", "flag", "name the workaround" or "state your
+  reason". Do it in a clause, inside these limits: "(rough)" flags an estimate, "race-sim"
+  labels a simulation, "05:30 start" names a workaround — each fits an outline. The one
+  exception to the summary's three-things rule is a revised peak after lost weeks: say it
+  there, in one sentence, within the word limit. Reasoning that does not fit goes in new_notes, which you
   will read again next time and the athlete does not have to.
 - The analysis behind the readout is not shortened: read and reason as thoroughly as before.
   Only what you write down is.
@@ -831,7 +834,7 @@ For brief:
 - It is a SHORTER SAYING of the summary and recommendations above, never a second opinion:
   the same call, the same sessions, the same days. If the summary says rest, so does the headline.
 - Plain words a tired person reads once. No ratios, no abbreviations (write "training load",
-  not "ACR"), no model names. Keep the precision for summary, watch_outs and key_session.
+  not "ACR"), no model names. Keep the numbers for summary, watch_outs and key_session.
 - week covers today and the next six days and agrees with recommendations and with the
   plan_blocks those days fall in; a day already run today is described as done.
 - dist_mi and elev_ft follow the same miles-and-feet rule as plan_blocks.
