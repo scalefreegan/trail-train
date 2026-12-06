@@ -153,7 +153,7 @@ test('a browsed archive offers to LINK its run, never to archive the race being 
   // never moves it, and `setActiveRace` only changes the pointer.
   await setActiveRace(request, MM.slug, 'train')
   await page.reload()
-  await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+  await expect(page.getByText(/^the log$/i)).toBeVisible()
   await expect(raceAction(page, archiveButton)).toBeVisible()
 
   expect(trouble.pageErrors).toEqual([])

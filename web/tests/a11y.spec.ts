@@ -313,18 +313,28 @@ test.describe('view tablist', () => {
   test('roving tabindex, arrow/Home/End move focus and activate, aria-controls names a live tabpanel', async ({ page, trouble }) => {
     await openDashboard(page)
 
+    const today = page.getByRole('tab', { name: /^today$/i })
     const training = page.getByRole('tab', { name: /^training$/i })
     const race = page.getByRole('tab', { name: /^race$/i })
     const fuel = page.getByRole('tab', { name: /^fuel$/i })
-    await expect(page.getByRole('tablist', { name: 'view' }).getByRole('tab')).toHaveCount(3)
+    await expect(page.getByRole('tablist', { name: 'view' }).getByRole('tab')).toHaveCount(4)
 
-    // Only the selected tab sits in the page's Tab order — the other two are
+    // Only the selected tab sits in the page's Tab order — the other three are
     // reachable by arrow key, not by Tab, per the roving-tabindex pattern.
     await expect(training).toHaveAttribute('tabindex', '0')
+    await expect(today).toHaveAttribute('tabindex', '-1')
     await expect(race).toHaveAttribute('tabindex', '-1')
     await expect(fuel).toHaveAttribute('tabindex', '-1')
 
+    // one step back from training is today, the new first tab — and back again
     await training.focus()
+    await page.keyboard.press('ArrowLeft')
+    await expect(today).toBeFocused()
+    await expect(today).toHaveAttribute('aria-selected', 'true')
+    await page.keyboard.press('ArrowRight')
+    await expect(training).toBeFocused()
+    await expect(training).toHaveAttribute('aria-selected', 'true')
+
     await page.keyboard.press('ArrowRight')
     await expect(race).toBeFocused()
     await expect(race).toHaveAttribute('aria-selected', 'true')
@@ -341,9 +351,9 @@ test.describe('view tablist', () => {
 
     // Wraps forward past the last tab…
     await page.keyboard.press('ArrowRight')
-    await expect(training).toBeFocused()
-    await expect(training).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+    await expect(today).toBeFocused()
+    await expect(today).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('heading', { name: 'The week ahead' })).toBeVisible()
 
     // …and backward past the first.
     await page.keyboard.press('ArrowLeft')
@@ -352,8 +362,8 @@ test.describe('view tablist', () => {
 
     // Home / End jump straight to the ends.
     await page.keyboard.press('Home')
-    await expect(training).toBeFocused()
-    await expect(training).toHaveAttribute('aria-selected', 'true')
+    await expect(today).toBeFocused()
+    await expect(today).toHaveAttribute('aria-selected', 'true')
 
     await page.keyboard.press('End')
     await expect(fuel).toBeFocused()
@@ -379,7 +389,7 @@ test.describe('view tablist', () => {
     // Enter/Space on a Tab-reached tab still work — these stay native
     // <button>s, so this was already true and must stay true.
     await page.keyboard.press('Home')
-    await expect(training).toBeFocused()
+    await expect(today).toBeFocused()
     await race.focus()
     await page.keyboard.press('Enter')
     await expect(race).toHaveAttribute('aria-selected', 'true')
@@ -440,11 +450,11 @@ test.describe('view tablist', () => {
     })
 
     await expect(fuel).toHaveCount(0)
-    // The tablist fell back to training (the first view still offered) —
+    // The tablist fell back to today (the first view, always offered) —
     // and focus followed it there instead of the tab vanishing into <body>.
-    const training = page.getByRole('tab', { name: /^training$/i })
-    await expect(training).toHaveAttribute('aria-selected', 'true')
-    await expect(training).toBeFocused()
+    const today = page.getByRole('tab', { name: /^today$/i })
+    await expect(today).toHaveAttribute('aria-selected', 'true')
+    await expect(today).toBeFocused()
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false)
 
     expect(trouble.pageErrors).toEqual([])
@@ -497,11 +507,11 @@ test.describe('view tablist', () => {
 
     await expect(fuel).toHaveCount(0)
     // Focus is exactly where the user left it — not on the now-selected
-    // training tab, and not dropped to <body> either.
+    // today tab, and not dropped to <body> either.
     await expect(coachRail).toBeFocused()
-    const training = page.getByRole('tab', { name: /^training$/i })
-    await expect(training).toHaveAttribute('aria-selected', 'true')
-    await expect(training).not.toBeFocused()
+    const today = page.getByRole('tab', { name: /^today$/i })
+    await expect(today).toHaveAttribute('aria-selected', 'true')
+    await expect(today).not.toBeFocused()
 
     expect(trouble.pageErrors).toEqual([])
   })

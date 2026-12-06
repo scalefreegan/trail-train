@@ -746,6 +746,23 @@ When done, respond with ONLY a single JSON object — no prose outside, no markd
   "summary": "150-250 words. Plain English. Reference SPECIFIC numbers (HRV ms, RHR delta, ACR ratio, miles, vert, run temps / heat index in °F). Tie load, recovery, heat exposure, and block progress together. Calm, direct ultrarunner-coach voice. Address the athlete in second person.",
   "watch_outs": ["short bullet quoting numbers", ...],     // 0-4 items
   "recommendations": ["actionable bullet w/ specific session/day", ...],   // 2-5 short-horizon items (next 14 days)
+  "brief": {                                                // the dashboard's opening screen — read in ten seconds, before anything else
+    "headline": "Rest today. The week is done.",            // 8 words or fewer: what to do TODAY, then the state of the week. No numbers.
+    "summary": "Two sentences, 45 words at most, two numbers at most: where the athlete stands, and what the next seven days do about it.",
+    "reasons": [                                            // 2-4 items — why the headline says what it says
+      { "title": "Climbing over budget", "detail": "One sentence, one or two numbers." }
+    ],
+    "week": [                                               // exactly 7 items: today, then the next six days, in order, one per day
+      {
+        "date": "YYYY-MM-DD",
+        "title": "Easy, flat",                              // 2-5 words. A rest day is "Rest". No numbers — they go in the two fields below.
+        "dist_mi": 4.5,                                     // planned miles, null on a rest day
+        "elev_ft": 300,                                     // planned vert (ft), null when flat or resting
+        "key": false,                                       // true for the week's signal workout(s) only
+        "detail": null                                      // key days only: 1-3 sentences — start time, route, effort, fuel. null otherwise.
+      }
+    ]
+  },
   "plan_blocks": [                                          // 6 weeks starting from the CURRENT week (current_week..current_week+5). KEEP prior plan unless data justifies a change.
     {
       "wk": 6,                                              // ${focus.wk_comment}
@@ -786,6 +803,15 @@ For plan_blocks:
   per 2-3 weeks should be a race-effort simulation or back-to-back long block per the
   DURABILITY section — not every long run, but a recurring thread.
 - key_session should name a real home trail when possible (see local trails list above).
+
+For brief:
+- It is a SHORTER SAYING of the summary and recommendations above, never a second opinion:
+  the same call, the same sessions, the same days. If the summary says rest, so does the headline.
+- Plain words a tired person reads once. No ratios, no abbreviations (write "training load",
+  not "ACR"), no model names. Keep the precision for summary, watch_outs and key_session.
+- week covers today and the next six days and agrees with recommendations and with the
+  plan_blocks those days fall in; a day already run today is described as done.
+- dist_mi and elev_ft follow the same miles-and-feet rule as plan_blocks.
 
 For new_notes:
 - Persist insights that should survive across sessions: course-specific observations,

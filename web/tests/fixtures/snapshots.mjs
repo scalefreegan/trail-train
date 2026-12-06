@@ -359,6 +359,25 @@ function coach(anchor) {
       "Hold the easy days genuinely easy — the readiness dips follow the fast ones.",
       "Add one night of earlier lights-out in the down week.",
     ],
+    // the today view's short form — seven days from the anchor, one key day
+    brief: {
+      for_date: isoDate(anchor, 0),
+      headline: "Easy hour today. The week is on plan.",
+      summary: "Load is where the plan wants it and recovery has held for three weeks. The next seven days stay boring, with one long day on Tin Cup Ridge.",
+      reasons: [
+        { title: "Load on plan", detail: "Distance and climbing are both inside the band the block set." },
+        { title: "Climbing is the one to watch", detail: "Vert is rising a little faster than distance." },
+      ],
+      week: [
+        { date: isoDate(anchor, 0), title: "Easy hour", dist_mi: 6, elev_ft: 400, key: false, detail: null },
+        { date: isoDate(anchor, 1), title: "Rest", dist_mi: null, elev_ft: null, key: false, detail: null },
+        { date: isoDate(anchor, 2), title: "Easy, flat", dist_mi: 5, elev_ft: null, key: false, detail: null },
+        { date: isoDate(anchor, 3), title: "Tin Cup Ridge long", dist_mi: 18, elev_ft: 3600, key: true, detail: "Start at 06:00 and hold an all-day effort. Fuel at 300 kcal an hour." },
+        { date: isoDate(anchor, 4), title: "Rest", dist_mi: null, elev_ft: null, key: false, detail: null },
+        { date: isoDate(anchor, 5), title: "Easy hour", dist_mi: 6, elev_ft: 500, key: false, detail: null },
+        { date: isoDate(anchor, 6), title: "Hills, relaxed", dist_mi: 8, elev_ft: 1800, key: false, detail: null },
+      ],
+    },
     plan_blocks: PLAN_BLOCKS,
     new_notes: ["Down week moved a day later to clear the offsite."],
   };

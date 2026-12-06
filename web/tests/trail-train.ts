@@ -19,7 +19,22 @@ export type ConsoleTrouble = {
   all(): string[]
 }
 
-export const test = base.extend<{ trouble: ConsoleTrouble }>({
+export const test = base.extend<{ trouble: ConsoleTrouble; startView: 'today' | 'training'; _startView: void }>({
+  // The app opens on the today view. Almost every spec here predates it and
+  // is about the training tab's panels and the race strip above them, so the
+  // harness puts a fresh page on "training" — only when nothing is stored
+  // yet, so a tab a spec clicks still survives its own reloads. The today
+  // specs opt out with `test.use({ startView: 'today' })`.
+  startView: ['training', { option: true }],
+  _startView: [async ({ page, startView }, use) => {
+    if (startView === 'training') {
+      await page.addInitScript(() => {
+        try { if (localStorage.getItem('view.v2') == null) localStorage.setItem('view.v2', 'training') } catch { /* no storage */ }
+      })
+    }
+    await use()
+  }, { auto: true }],
+
   // Global setup picks a free port at run time, so the config's own baseURL is
   // a placeholder — see tests/setup/global-setup.ts.
   baseURL: async ({}, use) => {
@@ -99,11 +114,12 @@ export async function setActiveRace(
 /** Load the dashboard and wait until it has actually painted its panels. */
 export async function openDashboard(page: Page): Promise<void> {
   await page.goto('/')
-  // The vitals panel is the first thing that needs BOTH /api/race/active and
-  // /strava.json, so it standing on screen means the fetch chain has settled —
-  // a far better signal than a fixed sleep or `networkidle` (the dashboard
-  // polls, so networkidle can simply never arrive).
-  await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+  // The log's heading is the training tab's last panel, and its activity
+  // count only reaches a non-zero number once /strava.json has been read and
+  // reduced — a far better signal than a fixed sleep or `networkidle` (the
+  // dashboard polls, so networkidle can simply never arrive).
+  await expect(page.getByText(/^the log$/i)).toBeVisible()
+  await expect(page.getByText(/^[1-9]\d* activities$/i)).toBeVisible()
 }
 
 /** The race switcher's trigger — the only `aria-haspopup="menu"` on the page. */

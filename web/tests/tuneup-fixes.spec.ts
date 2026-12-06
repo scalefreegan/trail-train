@@ -98,7 +98,7 @@ test.describe('tune-up fixes (round 4)', () => {
     // race that ends a block, and it has no block of its own to hang one in.
     await setActiveRace(request, child.slug, 'view')
     await page.reload()
-    await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+    await expect(page.getByText(/^the log$/i)).toBeVisible()
     await expect(raceAction(page, /Add tune-up…/)).toHaveCount(0)
     await expect(raceAction(page, /Archive with result…/)).toHaveCount(0)
 
