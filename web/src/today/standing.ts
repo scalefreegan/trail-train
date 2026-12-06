@@ -234,11 +234,17 @@ export function connectionNotices(input: {
       kind: "calendar", level: "info", mode: "connect",
       text: "No calendar is connected, so the coach plans without knowing your schedule.",
     });
-  } else if (calendarFetchedAt) {
+  } else {
     // calendar days, like every other "N days" on this view
-    const t = new Date(calendarFetchedAt);
-    const days = Number.isNaN(t.getTime()) ? null : dayDiff(localDay(t), localDay(now));
-    if (days != null && days >= CALENDAR_STALE_DAYS) {
+    const t = calendarFetchedAt ? new Date(calendarFetchedAt) : null;
+    const days = !t || Number.isNaN(t.getTime()) ? null : dayDiff(localDay(t), localDay(now));
+    if (days == null) {
+      // a snapshot that cannot say when it was taken cannot be trusted as current
+      out.push({
+        kind: "calendar", level: "warn", mode: "reconnect",
+        text: "Your calendar has no sync date, so the coach cannot tell whether your schedule is current.",
+      });
+    } else if (days >= CALENDAR_STALE_DAYS) {
       out.push({
         kind: "calendar", level: "warn", mode: "reconnect",
         text: `Your calendar is ${days} days out of date, so the coach is guessing at your schedule.`,

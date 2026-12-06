@@ -1080,7 +1080,7 @@ export function softieChecks(race) {
       String(race.links?.results)),
     check("image-chart transcription flagged for review", flagged,
       `unresolved ${Array.isArray(race.unresolved) ? race.unresolved.length : 0} · ` +
-      `acknowledged ${race.unresolved_acknowledged === true} · review_notes ${race.review_notes ? "present" : "absent"}`),
+      `acknowledged ${Array.isArray(race.unresolved_acknowledged) ? race.unresolved_acknowledged.length : race.unresolved_acknowledged === true} · review_notes ${race.review_notes ? "present" : "absent"}`),
   ];
 }
 

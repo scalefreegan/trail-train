@@ -165,6 +165,9 @@ test("connectionNotices: a warning for a connection gone quiet, an info for one 
     shape(on(new Date(2026, 11, 7, 23, 0).toISOString(), fresh, new Date(2026, 11, 10, 7, 0))),
     ["calendar:warn:reconnect"]
   );
+  // a snapshot with no usable sync date is a warning, not silence
+  assert.match(on(null, fresh)[0].text, /no sync date/);
+  assert.deepEqual(shape(on("not a date", fresh)), ["calendar:warn:reconnect"]);
   // never connected: an info with the first-time steps, not a warning
   assert.deepEqual(
     shape(connectionNotices({ calendarConnected: false, calendarFetchedAt: null, recovery: fresh, now })),
