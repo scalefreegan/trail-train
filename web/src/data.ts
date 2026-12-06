@@ -378,6 +378,8 @@ export type GCalRaw = {
   window: { time_min: string; time_max: string };
   calendar_id: string;
   calendar_ids?: string[];
+  /** every calendar the account can see — the settings dialog's switches */
+  calendars?: { id: string; name: string; primary: boolean }[];
   summary: {
     total_events: number;
     upcoming_events: number;

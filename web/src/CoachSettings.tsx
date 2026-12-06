@@ -74,7 +74,15 @@ type SettingsPayload = {
     heat_threshold_c?: number;
     context?: Partial<CoachContext>;
   };
-  calendar: { childcare_markers: string[]; calendar_keywords: Record<string, string[]> };
+  calendar: {
+    childcare_markers: string[];
+    calendar_keywords: Record<string, string[]>;
+    /** the calendars the sync reads; "primary" stands for the account's own */
+    calendar_ids?: string[];
+    /** every calendar the account can see, as the last sync listed them;
+        null until a sync has listed them */
+    available?: AccountCalendar[] | null;
+  };
   calendar_error?: string | null;
   goals?: Partial<Goals> | null;
   goals_error?: string | null;
@@ -85,6 +93,24 @@ type SettingsPayload = {
       impersonal defaults says so instead of looking personal */
   physiology_warnings?: string[] | null;
   today: string;
+};
+
+type AccountCalendar = { id: string; name: string; primary: boolean };
+
+/** profile.json may name the account's own calendar by the API's "primary"
+    alias instead of its id — both mean it is on. */
+const calendarIsOn = (cal: AccountCalendar, ids: string[]) =>
+  ids.includes(cal.id) || (cal.primary && ids.includes("primary"));
+
+const sameIds = (a: string[], b: string[]) =>
+  a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+/** One id per calendar: no repeats, and not both "primary" and the account's
+    own id — a hand-edited profile.json can hold either. */
+const normalizeCalendarIds = (ids: string[], available: AccountCalendar[] | null) => {
+  const ownId = available?.find((c) => c.primary)?.id;
+  const unique = [...new Set(ids)];
+  return ownId && unique.includes("primary") ? unique.filter((id) => id !== ownId) : unique;
 };
 
 type FormState = {
@@ -98,6 +124,7 @@ type FormState = {
   temporary: TemporaryContextItem[];
   childcare_markers: string[];
   calendar_keywords: Record<string, string[]>;
+  calendar_ids: string[];
   goals: GoalsForm;
   physiology: PhysiologyForm;
 };
@@ -221,6 +248,10 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [accountCalendars, setAccountCalendars] = useState<AccountCalendar[] | null>(null);
+  // the list as the dialog opened on it — calendar_ids is sent only when the
+  // switches end up somewhere else
+  const loadedCalendarIdsRef = useRef<string[]>([]);
   const [goalsError, setGoalsError] = useState<string | null>(null);
   const [physiologyNote, setPhysiologyNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -271,7 +302,11 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
       .then((d) => {
         const p = d.preferences ?? {};
         setToday(d.today);
+        const loadedCalendarIds = normalizeCalendarIds(
+          d.calendar?.calendar_ids ?? ["primary"], d.calendar?.available ?? null);
         setCalendarError(d.calendar_error ?? null);
+        setAccountCalendars(d.calendar?.available ?? null);
+        loadedCalendarIdsRef.current = loadedCalendarIds;
         setGoalsError(d.goals_error ?? null);
         physiologyDirtyRef.current = new Set();
         // the server already fell back to defaults; the dialog shows them as
@@ -297,6 +332,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
           temporary: p.context?.temporary ?? [],
           childcare_markers: d.calendar?.childcare_markers ?? [],
           calendar_keywords: d.calendar?.calendar_keywords ?? {},
+          calendar_ids: loadedCalendarIds,
           physiology: {
             body_kg: d.physiology?.body_kg ?? "",
             long_run_ref_mi: d.physiology?.long_run_ref_mi ?? "",
@@ -323,6 +359,29 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
     setDirty(true);
     setForm((f) => (f ? { ...f, ...p } : f));
   }, []);
+
+  // The account's calendars, then any id profile.json reads that the account
+  // list does not carry (a hand-added share, or no list yet) — those still
+  // get a row, or switching them off would take a text editor.
+  const calendarRows: (AccountCalendar & { unlisted?: boolean })[] = form ? [
+    ...(accountCalendars ?? []),
+    ...form.calendar_ids
+      .filter((id) => !(accountCalendars ?? []).some((c) => c.id === id || (c.primary && id === "primary")))
+      .map((id) => id === "primary"
+        ? { id, name: "your own calendar", primary: true }
+        : { id, name: id, primary: false, unlisted: !!accountCalendars }),
+  ] : [];
+  const onCount = form ? calendarRows.filter((c) => calendarIsOn(c, form.calendar_ids)).length : 0;
+  const toggleCalendar = (cal: AccountCalendar) => {
+    if (!form) return;
+    const mine = (id: string) => id === cal.id || (cal.primary && id === "primary");
+    const next = calendarIsOn(cal, form.calendar_ids)
+      ? form.calendar_ids.filter((id) => !mine(id))
+      // the account's own calendar keeps the "primary" alias the sync defaults to
+      : [...form.calendar_ids, cal.primary ? "primary" : cal.id];
+    if (next.length === 0) return;
+    patch({ calendar_ids: next });
+  };
 
   /** Which band fields are blank or reversed — the save refuses on any. */
   const goalsBandProblem = (g: GoalsForm): string | null => {
@@ -388,6 +447,9 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
             calendar: {
               childcare_markers: form.childcare_markers,
               calendar_keywords: form.calendar_keywords,
+              // only when a switch was actually flipped — otherwise
+              // profile.json's list is left exactly as it was
+              ...(sameIds(form.calendar_ids, loadedCalendarIdsRef.current) ? {} : { calendar_ids: form.calendar_ids }),
             },
             // Sparse: only a field the athlete actually edited this session
             // (physiologyDirtyRef) — the server merges by key (PUT
@@ -679,6 +741,30 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
               />
             </div>
           </div>
+        </Block>
+
+        <Block>
+          <Eyebrow>calendars</Eyebrow>
+          <Hint style={{ marginTop: 0 }}>which of your Google calendars the coach reads · applies at the next resync</Hint>
+          <div role="group" aria-label="calendars the coach reads" style={{ display: "grid", gap: 6, marginTop: 10 }}>
+            {calendarRows.map((cal) => {
+              const on = calendarIsOn(cal, form.calendar_ids);
+              const last = on && onCount === 1;
+              return (
+                <label key={cal.id} className="cal-toggle" title={cal.id}>
+                  <input type="checkbox" checked={on} disabled={!!calendarError || last}
+                    onChange={() => toggleCalendar(cal)} />
+                  <span className="cal-toggle-name">{cal.name}</span>
+                  {cal.primary && <span className="cal-toggle-tag">yours</span>}
+                  {cal.unlisted && <span className="cal-toggle-tag">not in your account's list</span>}
+                  {last && <span className="cal-toggle-tag">at least one stays on</span>}
+                </label>
+              );
+            })}
+          </div>
+          {!accountCalendars && (
+            <Hint>resync once to list the rest of your account's calendars here</Hint>
+          )}
         </Block>
 
         <Block>
