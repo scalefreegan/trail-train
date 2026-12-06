@@ -3564,7 +3564,7 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     const el = document.getElementById(copy.target);
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
-    el.dispatchEvent(new CustomEvent("almanac:open"));
+    el.dispatchEvent(new CustomEvent("trailtrain:open"));
   };
   return (
     <div style={{
@@ -3620,11 +3620,11 @@ function SetupDrawer() {
     const gel = googleRef.current;
     const onOpenOura = () => setOpen("oura");
     const onOpenGoogle = () => setOpen("google");
-    oel?.addEventListener("almanac:open", onOpenOura as EventListener);
-    gel?.addEventListener("almanac:open", onOpenGoogle as EventListener);
+    oel?.addEventListener("trailtrain:open", onOpenOura as EventListener);
+    gel?.addEventListener("trailtrain:open", onOpenGoogle as EventListener);
     return () => {
-      oel?.removeEventListener("almanac:open", onOpenOura as EventListener);
-      gel?.removeEventListener("almanac:open", onOpenGoogle as EventListener);
+      oel?.removeEventListener("trailtrain:open", onOpenOura as EventListener);
+      gel?.removeEventListener("trailtrain:open", onOpenGoogle as EventListener);
     };
   }, []);
 
@@ -3685,7 +3685,9 @@ function SetupDrawer() {
             Enable the Calendar API for your GCP project:{" "}
             <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener noreferrer" style={linkLamp}>calendar-json.googleapis.com ↗</a>
           </li>
-          <li>Configure the OAuth consent screen (External, testing mode is fine) and add your own email under "Test users".</li>
+          <li>
+            Configure the OAuth consent screen (External), then <b>publish it</b> so its status reads "In production". Left in "Testing", Google expires the sign-in every 7 days. Publishing needs a home page and a privacy policy link on the Branding page; this project's repository and its <code style={codeChip}>PRIVACY.md</code> will do. Leave the logo empty, or Google asks for verification.
+          </li>
           <li>
             Create an OAuth 2.0 Client ID (Web application):
             <div style={{ marginTop: 6, color: "var(--mist-mute)", fontSize: 12 }}>
@@ -3881,7 +3883,7 @@ function AppBody() {
     const tryOpen = () => {
       const el = document.getElementById(`setup-${kind}`);
       if (el) {
-        el.dispatchEvent(new CustomEvent("almanac:open"));
+        el.dispatchEvent(new CustomEvent("trailtrain:open"));
         // Not a smooth scroll: the training tab's panels are still mounting
         // above the drawer, and an animated scroll aims at where the drawer
         // WAS when it started. Jump, then jump again once the page above has

@@ -1061,7 +1061,9 @@ export function softieChecks(race) {
   const check = (name, ok, detail) => ({ name, ok: Boolean(ok), detail });
 
   return [
-    check("status is a draft", race.status === "draft", String(race.status)),
+    // The race began as a draft and the athlete has since activated it; both
+    // are a race in hand. Archived would mean it was retired before it was run.
+    check("status is draft or active", race.status === "draft" || race.status === "active", String(race.status)),
     check("11 numbered aid stations", numbered.length === 11, `${numbered.length}`),
     check("13 chart rows incl. start and finish", stations.length === 13, `${stations.length}`),
     check("timezone America/Denver", race.timezone === "America/Denver", String(race.timezone)),

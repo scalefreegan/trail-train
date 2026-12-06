@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "slug": "san-juan-softie-100-2027",
-  "status": "draft",
+  "status": "active",
   "edition_year": 2027,
   "name": "San Juan Softie 100",
   "short": "SJS100",
@@ -514,12 +514,11 @@
     },
     "unresolved_acknowledged": {
       "by": "user",
-      "at": "2026-09-18T23:23:39.325Z"
+      "at": "2026-12-04T22:12:12.184Z"
     },
     "status": {
       "by": "user",
-      "at": "2026-09-18T23:28:58.825Z",
-      "source": "integrator: reset to draft after the tt-yib.14 walk; activate deliberately from the switcher"
+      "at": "2026-12-04T22:12:12.239Z"
     },
     "sun": {
       "by": "computed",
@@ -594,6 +593,7 @@
     "links.tracking"
   ],
   "unresolved_acknowledged": [
+    "aid_stations[0].gpx_wpt",
     "links.tracking"
   ],
   "sun": {

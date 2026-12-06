@@ -207,7 +207,8 @@ test("each expectation fails on its own when the draft drifts", () => {
     failing(softieFixture({ links: { results: "https://ultrasignup.com/results_event.aspx" } })),
     ["results on OpenSplitTime"]
   );
-  assert.deepEqual(failing(softieFixture({ status: "active" })), ["status is a draft"]);
+  assert.deepEqual(failing(softieFixture({ status: "active" })), []);
+  assert.deepEqual(failing(softieFixture({ status: "archived" })), ["status is draft or active"]);
 });
 
 test("a draft with nothing flagged for review fails the transcription check", () => {

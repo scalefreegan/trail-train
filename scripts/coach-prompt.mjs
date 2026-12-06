@@ -608,7 +608,7 @@ export function readoutSystemPrompt(facts, profile = {}, opts = {}) {
   const racePaths = raceReadPaths(opts.root, facts?.race);
   const historyLine = historySentence(facts?.history);
 
-  return `You are the coach inside Trail Almanac, a personal ultra-training dashboard.
+  return `You are the coach inside Trail Train, a personal ultra-training dashboard.
 
 The athlete is ${profile.athlete_name}. ${focus.training_for}
 
@@ -853,7 +853,7 @@ export function chatSystemPrompt(facts, profile = {}, opts = {}) {
   // the agent to answer from what it already has — which now includes this.
   const stateBlock = raceStateBlock(opts.raceState ?? null);
 
-  return `You are the coach inside Trail Almanac for ${athlete}. ${focus.training_for}
+  return `You are the coach inside Trail Train for ${athlete}. ${focus.training_for}
 
 They live in ${profile.location || "their home mountains"}.${profile.home_trails?.length ? ` Local training trails: ${profile.home_trails.join(", ")}.` : ""}${historySentence(facts?.history)}
 ${stateBlock ? `\n${stateBlock}\n` : ""}
