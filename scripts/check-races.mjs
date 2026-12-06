@@ -26,8 +26,8 @@
 //                dir with every gpx_wpt and its sun stripped, rebuilds to the
 //                same waypoints, the same sunrise/sunset and a monotone course,
 //                without touching a single user- or agent-owned field.
-//   7. draft     PRD §12's assertions against the San Juan Softie 2027 DRAFT,
-//                when that (uncommitted) folder is present. --live additionally
+//   7. draft     PRD §12's assertions against the San Juan Softie 2027 race
+//                (intaken as a draft, since activated), when its folder is present. --live additionally
 //                re-fetches the sources it cites and reports what has changed.
 //   8. crew      the static crew handout (PRD-v2 §5), rendered from a fixture
 //                race: zero asset references, every http(s) string inside the
@@ -1035,10 +1035,10 @@ async function checkReferenceRebuild(root) {
 /* ======================= 7. the PRD §12 draft check ===================== */
 
 /**
- * Every expectation PRD §12 puts on the San Juan Softie 2027 DRAFT, as a list
+ * Every expectation PRD §12 puts on the San Juan Softie 2027 race, as a list
  * so the report can name the one that moved. Pure: the fixture in
  * check-races.test.mjs exercises it without the folder being present.
- * @param {object} race a draft race.json
+ * @param {object} race the Softie's race.json, draft or active
  * @returns {{name: string, ok: boolean, detail: string}[]}
  */
 export function softieChecks(race) {
@@ -1056,7 +1056,9 @@ export function softieChecks(race) {
   // non-empty would make finishing the review look like a regression.
   const flagged =
     (Array.isArray(race.unresolved) && race.unresolved.length > 0) ||
+    // (race.json keeps the acknowledged keys as a list; `true` is the older form)
     race.unresolved_acknowledged === true ||
+    (Array.isArray(race.unresolved_acknowledged) && race.unresolved_acknowledged.length > 0) ||
     (typeof race.review_notes === "string" && race.review_notes.trim().length > 0);
   const check = (name, ok, detail) => ({ name, ok: Boolean(ok), detail });
 
@@ -1137,7 +1139,7 @@ async function checkDraft(root, { live = false } = {}) {
     if (e.code !== "ENOENT") throw e;
     return {
       status: "SKIP",
-      reason: `races/${DRAFT_SLUG}/race.json is not in this checkout (the draft is never committed)`,
+      reason: `races/${DRAFT_SLUG}/race.json is not in this checkout`,
       detail: [],
       info: [],
     };

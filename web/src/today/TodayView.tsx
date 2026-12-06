@@ -1,19 +1,21 @@
 import { useEffect, useState } from "react";
 import {
-  useAgentReadout, useBlockConfig, useGoogleCal, useOura, useStrava, useUnits,
+  useAgentReadout, useBlockConfig, useGoogleCal, useOura, useRefresh, useStrava, useUnits,
   daysUntil, isPast, fmtDuration, type CoachFacts,
 } from "../data";
 import {
-  briefAgeDays, leadSentences, loadStanding, localDay, needsYou, readBrief,
-  recoveryStanding, upcomingDays, type BriefDay, type Tone,
+  briefAgeDays, connectionNotices, leadSentences, loadStanding, localDay, readBrief,
+  recoveryStanding, upcomingDays, type BriefDay, type ConnectionNotice, type Tone,
 } from "./standing";
+import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
+import { codeBlock, olStyle } from "../setup/styles";
 
 /* ------------------------------------------------------------------ */
 /*  Today — the app's opening screen.                                  */
 /*                                                                    */
 /*  One call from the coach, the next seven days at one line each,     */
-/*  three readings in words, and at most one thing that needs the      */
-/*  athlete. Everything else the app knows is one click down: the      */
+/*  three readings in words, and a notice for each connection that     */
+/*  needs the athlete, with its steps in place. Everything else the app knows is one click down: the      */
 /*  reasoning behind the call, the trends behind the readings, the     */
 /*  six-week plan, the log. Nothing here is computed that the other    */
 /*  views do not also show — this view only decides what to leave out. */
@@ -45,11 +47,9 @@ export type TodayViewProps = {
   /** open the coach rail; `ask` also puts the cursor in its input */
   onCoach: (ask: boolean) => void;
   onView: (view: "training" | "race") => void;
-  /** take the athlete to a connection's setup steps */
-  onSetup: (kind: "google" | "oura") => void;
 };
 
-export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSetup }: TodayViewProps) {
+export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: TodayViewProps) {
   const u = useUnits();
   const { data: agent, missing: agentMissing } = useAgentReadout();
   const oura = useOura();
@@ -82,9 +82,11 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
 
   const load = loadStanding(facts.acr_dist, facts.acr_elev, facts.d28_dist_mi);
   const recovery = recoveryStanding(oura.days, oura.connected, today);
-  const nudge = needsYou({
+  const notices = connectionNotices({
     calendarConnected: cal.connected, calendarFetchedAt: cal.data?.fetched_at ?? null, recovery, now,
-  });
+    // "never connected" is only said once the answer is in: both snapshots
+    // read as absent for a moment while they load
+  }).filter((n) => n.mode !== "connect" || (n.kind === "calendar" ? cal.missing : !oura.loading));
 
   const dateLine = `${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()]}, ${MONTH[now.getMonth()]} ${now.getDate()}`;
   // a block week only means something for a race being trained for, and
@@ -259,18 +261,7 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
               </>
             )}
           </div>
-          {nudge && (
-            <div className="today-card" style={{ borderColor: "var(--lamp-deep)" }}>
-              <div className="eyebrow" style={{ color: "var(--lamp)" }}>Needs you</div>
-              <p style={{ marginTop: 6, fontSize: 15, lineHeight: 1.5 }}>{nudge.text}</p>
-              <button
-                type="button" className="today-btn" style={{ marginTop: 12 }}
-                onClick={() => onSetup(nudge.kind === "calendar" ? "google" : "oura")}
-              >
-                {nudge.action}
-              </button>
-            </div>
-          )}
+          {notices.map((n) => <ConnectNotice key={n.kind} notice={n} />)}
         </section>
       </div>
 
@@ -292,6 +283,90 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
         <button type="button" className="today-link" onClick={() => onView("training")}>Plan and run log</button>
         {hasRaceView && <button type="button" className="today-link" onClick={() => onView("race")}>Race plan</button>}
       </div>
+    </div>
+  );
+}
+
+/**
+ * One connection that needs the athlete, with what to do about it shown HERE
+ * rather than on another tab: a warning when a connection has gone quiet
+ * (sign in again), an info when it was never made (first-time setup). Both
+ * end the same way — the commands run in a terminal, then a resync.
+ */
+function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
+  const [open, setOpen] = useState(false);
+  const { refresh, syncing } = useRefresh();
+  const warn = notice.level === "warn";
+  const calendar = notice.kind === "calendar";
+  const what = calendar ? "calendar" : "ring";
+  const id = `connect-${notice.kind}`;
+  const resync = (
+    <button type="button" className="today-btn" disabled={syncing} onClick={refresh} style={{ marginTop: 6 }}>
+      {syncing ? "Syncing…" : "Resync now"}
+    </button>
+  );
+  const Full = calendar ? GoogleSetupSteps : OuraSetupSteps;
+  return (
+    <div
+      className="today-card" role="group" aria-label={`${what} connection`}
+      style={{ borderColor: warn ? "var(--lamp-deep)" : "var(--edge-bright)" }}
+    >
+      <div className="eyebrow" style={{ color: warn ? "var(--lamp)" : "var(--mist-dim)" }}>
+        {warn ? "Needs you" : "Optional · set up"}
+      </div>
+      <p style={{ marginTop: 6, fontSize: 15, lineHeight: 1.5 }}>{notice.text}</p>
+      <button
+        type="button" className="today-btn" style={{ marginTop: 12 }}
+        aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {open ? "Hide the steps" : `Show how to ${notice.mode} the ${what}`}
+      </button>
+      {open && (
+        <div id={id} className="today-steps">
+          {notice.mode === "connect" ? (
+            <>
+              <p>One-time setup. Commands run in a terminal, from the project's web folder.</p>
+              <Full />
+              <p>Then pull the data in:</p>
+              {resync}
+            </>
+          ) : calendar ? (
+            <>
+              <ol style={olStyle}>
+                <li>
+                  In a terminal, from the project's web folder, sign in again (your browser opens):
+                  <pre style={codeBlock}>npm run auth:google</pre>
+                </li>
+                <li>Then pull the calendar in:<br />{resync}</li>
+              </ol>
+              <p>
+                If the sign-in expires again within a week, the Google consent screen is still in "Testing".
+                Publish it (step 2 of the full setup) and sign in once more.
+              </p>
+              <details>
+                <summary>Full setup steps</summary>
+                <Full />
+              </details>
+            </>
+          ) : (
+            <>
+              <ol style={olStyle}>
+                <li>Open the Oura app on your phone and let the ring sync.</li>
+                <li>Then pull the readings in:<br />{resync}</li>
+                <li>
+                  Still nothing? Sign in again from a terminal, in the project's web folder, then resync:
+                  <pre style={codeBlock}>npm run auth:oura</pre>
+                </li>
+              </ol>
+              <details>
+                <summary>Full setup steps</summary>
+                <Full />
+              </details>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

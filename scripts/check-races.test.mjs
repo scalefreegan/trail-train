@@ -222,6 +222,11 @@ test("a draft with nothing flagged for review fails the transcription check", ()
   assert.deepEqual(failing(softieFixture({ review_notes: "", unresolved_acknowledged: false })), []);
   assert.deepEqual(failing(softieFixture({ unresolved: [], review_notes: "" })), []);
   assert.deepEqual(failing(softieFixture({ unresolved: [], unresolved_acknowledged: false })), []);
+  // race.json records the acknowledged keys as a list
+  assert.deepEqual(
+    failing(softieFixture({ unresolved: [], unresolved_acknowledged: ["links.tracking"], review_notes: "" })),
+    []
+  );
 });
 
 test("a filled-in date is not a regression", () => {

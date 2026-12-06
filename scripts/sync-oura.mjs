@@ -145,9 +145,9 @@ function authFlow(cfg) {
         await saveConfig(cfg);
         res.writeHead(200, { "content-type": "text/html" });
         res.end(`<!doctype html><meta charset="utf-8"><title>oura connected</title>
-          <style>body{font:16px/1.55 Archivo,system-ui,sans-serif;background:#0c110e;color:#e9efe6;padding:64px 32px;max-width:520px;margin:auto}
+          <style>body{font:16px/1.55 system-ui,sans-serif;background:#0c110e;color:#e9efe6;padding:64px 32px;max-width:520px;margin:auto}
           .tag{font:11px ui-monospace,monospace;letter-spacing:.18em;text-transform:uppercase;color:#ffb454}
-          h1{font:600 26px/1.2 "Bricolage Grotesque","Helvetica Neue",sans-serif;letter-spacing:-.01em;margin:10px 0 14px}
+          h1{font:600 26px/1.2 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.01em;margin:10px 0 14px}
           p{color:#a7b5a5;margin:0 0 8px} code{font:13px ui-monospace,monospace;background:#16201a;border:1px solid #232f27;color:#e9efe6;padding:2px 6px}</style>
           <div class="tag">Trail Train · connected</div>
           <h1>Your Oura ring is connected.</h1>

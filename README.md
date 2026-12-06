@@ -556,8 +556,11 @@ work blocks, appointments. Setup mirrors Oura's OAuth dance:
 
 1. Enable the Calendar API for your GCP project:
    <https://console.cloud.google.com/apis/library/calendar-json.googleapis.com>
-2. Configure the OAuth consent screen (External, testing mode) and add
-   your email under "Test users".
+2. Configure the OAuth consent screen (External), then publish it so its
+   status reads "In production". Left in "Testing", Google expires the
+   sign-in every 7 days. Publishing needs a home page and a privacy policy
+   link on the Branding page; this repository and its `PRIVACY.md` will do.
+   Leave the logo empty, or Google asks for verification.
 3. Create an OAuth 2.0 Client ID (Web application):
    - Redirect URI: `http://localhost:5174/google-callback`
    - Scope: `calendar.readonly`

@@ -177,13 +177,19 @@ test('two days later the same readout says so: aged brief, shorter week, stale r
   const stand = page.getByRole('region', { name: 'Where you stand' })
   await expect(stand.getByText('No data')).toBeVisible()
   await expect(stand.getByText(/Ring last recorded a night on/)).toBeVisible()
-  // the calendar is only two days old, so the one nudge is the ring…
-  await expect(stand.getByText('Needs you')).toBeVisible()
-  await expect(stand.getByText(/Your ring has recorded nothing for 3 days/)).toBeVisible()
-  // …and its button goes to the connections on the training tab
-  await stand.getByRole('button', { name: 'Check the ring' }).click()
-  await expect(page.getByRole('tab', { name: /^training$/i })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.locator('#setup-oura')).toBeInViewport()
+  // the calendar is only two days old, so the one notice is the ring…
+  await expect(stand.getByText('Needs you')).toHaveCount(1)
+  const ring = stand.getByRole('group', { name: 'ring connection' })
+  await expect(ring.getByText(/Your ring has recorded nothing for 3 days/)).toBeVisible()
+  // …and its steps open in place: still on today, no trip to the training tab
+  await expect(ring.getByText('npm run auth:oura')).toHaveCount(0)
+  await ring.getByRole('button', { name: 'Show how to reconnect the ring' }).click()
+  await expect(ring.getByText(/Open the Oura app on your phone/)).toBeVisible()
+  await expect(ring.getByText('npm run auth:oura').first()).toBeVisible()
+  await expect(ring.getByRole('button', { name: 'Resync now' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^today$/i })).toHaveAttribute('aria-selected', 'true')
+  await ring.getByRole('button', { name: 'Hide the steps' }).click()
+  await expect(ring.getByText(/Open the Oura app on your phone/)).toHaveCount(0)
 })
 
 test('a readout written before the brief existed falls back to its first two sentences', async ({ page }) => {
@@ -211,4 +217,28 @@ test('with no race, today still opens and offers no race plan', async ({ page, r
   await expect(page.getByRole('button', { name: 'Race plan' })).toHaveCount(0)
   await expect(page.getByText('Next race')).toHaveCount(0)
   expect(trouble.all()).toEqual([])
+})
+
+test('with no calendar and no ring, today says so as information and shows how to connect each in place', async ({ page }) => {
+  await page.route('**/google-cal.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.route('**/oura.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto('/')
+  const stand = page.getByRole('region', { name: 'Where you stand' })
+  // never connected is not a warning
+  await expect(stand.getByText('Needs you')).toHaveCount(0)
+  const cal = stand.getByRole('group', { name: 'calendar connection' })
+  const ring = stand.getByRole('group', { name: 'ring connection' })
+  await expect(cal.getByText(/No calendar is connected/)).toBeVisible()
+  await expect(ring.getByText(/No ring is connected/)).toBeVisible()
+
+  await cal.getByRole('button', { name: 'Show how to connect the calendar' }).click()
+  await expect(cal.getByText('npm run auth:google')).toBeVisible()
+  await expect(cal.getByText(/publish it/)).toBeVisible()
+  await ring.getByRole('button', { name: 'Show how to connect the ring' }).click()
+  await expect(ring.getByText('npm run auth:oura')).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^today$/i })).toHaveAttribute('aria-selected', 'true')
+
+  // the opened steps fit a phone-width column
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
