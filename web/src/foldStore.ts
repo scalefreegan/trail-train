@@ -27,6 +27,16 @@ export function setFolds(ids: string[], open: boolean) {
   listeners.forEach((l) => l());
 }
 
+// Another tab changed the folds: drop the cache so this tab re-reads them
+// (and so its next write starts from theirs, not from a stale copy).
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== null && e.key !== KEY) return;
+    cache = null;
+    listeners.forEach((l) => l());
+  });
+}
+
 function subscribe(l: () => void) {
   listeners.add(l);
   return () => { listeners.delete(l); };

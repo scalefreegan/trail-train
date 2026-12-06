@@ -3574,8 +3574,9 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     const el = document.getElementById(copy.target);
     if (!el) return;
     setFolds(["training.connections"], true);
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
     el.dispatchEvent(new CustomEvent("trailtrain:open"));
+    // after the fold has opened: a hidden section has nowhere to scroll to
+    requestAnimationFrame(() => el.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
   return (
     <div style={{

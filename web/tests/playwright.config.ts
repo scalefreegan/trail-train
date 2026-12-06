@@ -26,7 +26,10 @@ export default defineConfig({
   // gives up. Every flow here is a handful of clicks against a local server.
   timeout: 30_000,
   expect: { timeout: 10_000 },
-  globalTimeout: 90_000,
+  // The whole run. It was 90 s when the suite was a handful of flows; at 110
+  // tests the suite takes about that long, and a run that hit the cap was
+  // cut off with "did not run" tests instead of failing on anything real.
+  globalTimeout: 240_000,
 
   // No retries: a flaky assertion in this suite is a bug report, not something
   // to paper over. `forbidOnly` keeps a stray `test.only` out of a commit.
