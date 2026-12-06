@@ -100,7 +100,10 @@ test('picking the 100-miler switches the whole dashboard to it, and generic take
   await openSwitcher(page)
   await chooseRace(page, /No race \(generic\)/)
   await expect(switcherButton(page)).toContainText(/no race/i)
-  await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+  // the race tab this page was on is gone with the race; the app falls back
+  // to today, the one view every mode has
+  await expect(page.getByRole('tab', { name: /^today$/i })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('heading', { name: 'The week ahead' })).toBeVisible()
   expect((await (await request.get('/api/race/active?t=2')).json()).active).toBeNull()
 
   expect(trouble.pageErrors).toEqual([])

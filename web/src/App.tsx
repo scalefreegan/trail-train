@@ -38,6 +38,8 @@ import { ThemePreview } from "./themes/ThemePreview";
 import type { VisualInput } from "./themes/visual";
 import type { ActiveRaceResponse, RaceKind } from "./race/types";
 import { isTuneUp } from "./race/features";
+import { TodayView } from "./today/TodayView";
+import { loadStanding, localDay, recoveryStanding } from "./today/standing";
 
 /* ================================================================== */
 /*  TRAIL TRAIN — pre-dawn ops surface for ultra training             */
@@ -127,18 +129,29 @@ function BarStat({ label, value, accent }: { label: string; value: string; accen
   );
 }
 
-type AppView = "training" | "race" | "nutrition";
+/** "trends" is a view but not a tab: it is the today view's detail page,
+    reached from it and shown under its tab (see `tabOf`). */
+type AppView = "today" | "trends" | "training" | "race" | "nutrition";
+type AppTab = Exclude<AppView, "trends">;
+/** Every tab the app can offer — NOT the set on offer right now. */
+const ALL_APP_TABS: AppTab[] = ["today", "training", "race", "nutrition"];
 /** Every view the app can render — the set a persisted preference is
-    validated against, NOT the set on offer right now. */
-const ALL_APP_VIEWS: AppView[] = ["training", "race", "nutrition"];
-const isAppView = (v: string | null): v is AppView => v != null && (ALL_APP_VIEWS as string[]).includes(v);
+    validated against. */
+const isAppView = (v: string | null): v is AppView =>
+  v != null && (v === "trends" || (ALL_APP_TABS as string[]).includes(v));
+/** The tab a view lives under. */
+const tabOf = (v: AppView): AppTab => (v === "trends" ? "today" : v);
+/** Where the chosen view is remembered. A new key rather than the old
+    "view": that one holds "training" for everyone who used the app before
+    the today view existed, and would keep them off the new opening screen. */
+const VIEW_KEY = "view.v2";
 
 /** The views this athlete actually has. Race and fuel are a race's views:
     with none active there is no course to project and no start clock to fuel
     against, so they are hidden rather than shown empty (PRD §6). */
-function appViews(race: RaceView | null, hideFuel = false): AppView[] {
-  if (!race) return ["training"];
-  return hideFuel ? ALL_APP_VIEWS.filter((v) => v !== "nutrition") : ALL_APP_VIEWS;
+function appViews(race: RaceView | null, hideFuel = false): AppTab[] {
+  if (!race) return ["today", "training"];
+  return hideFuel ? ALL_APP_TABS.filter((v) => v !== "nutrition") : ALL_APP_TABS;
 }
 
 /**
@@ -157,7 +170,7 @@ function fuelViewHidden(payload: ActiveRaceResponse | null): boolean {
   return isTuneUp(payload?.race ?? null) && (payload?.nutrition ?? null) == null;
 }
 
-const VIEW_LABEL: Record<AppView, string> = { training: "training", race: "race", nutrition: "fuel" };
+const VIEW_LABEL: Record<AppTab, string> = { today: "today", training: "training", race: "race", nutrition: "fuel" };
 
 /* ------------------------------------------------------------------ */
 /*  Race switcher — config/active-race.json as a menu (PRD §7)         */
@@ -1301,7 +1314,7 @@ function RaceTopline() {
 }
 
 function CommandBar({ view, setView, railOpen, toggleRail }: {
-  view: AppView; setView: (v: AppView) => void;
+  view: AppTab; setView: (v: AppTab) => void;
   railOpen: boolean; toggleRail: () => void;
 }) {
   const { syncing, lastSync, refresh, currentStep, lastLog, status } = useRefresh();
@@ -1329,7 +1342,7 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
   }, []);
   // Roving-tabindex focus targets, keyed by view — the WAI-ARIA tabs pattern
   // moves DOM focus itself on Arrow/Home/End, not just the selection state.
-  const tabRefs = useRef<Partial<Record<AppView, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<AppTab, HTMLButtonElement | null>>>({});
   // Which view's tab button DOM focus currently sits on, tracked via each
   // button's own onFocus/onBlur below (not document.activeElement — by the
   // time an effect runs after a re-render, a tab that just unmounted has
@@ -1350,7 +1363,7 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
   // own blur (the browser drops focus straight to <body> without one), so
   // the ref is still correctly set to it in exactly the case recovery is
   // for.
-  const focusedTabRef = useRef<AppView | null>(null);
+  const focusedTabRef = useRef<AppTab | null>(null);
   // Round 5 confirm, finding 3: `views` can shrink out from under the
   // currently focused tab (e.g. FUEL disappears the instant `activeRace`
   // becomes a tune-up with no nutrition.json, mid-poll, with no view change
@@ -1770,7 +1783,7 @@ function RaceRibbon({ race, readOnly }: { race: RaceView; readOnly?: boolean }) 
 /* ------------------------------------------------------------------ */
 
 type Vital = {
-  key: string;
+  key: "dist" | "vert" | "acr" | "block" | "readiness" | "hrv" | "rhr" | "sleep";
   label: string;
   value: string;
   unit?: string;
@@ -1780,7 +1793,20 @@ type Vital = {
   note?: string;
 };
 
-function VitalsBand() {
+/** The trends view's three groups, and which readings belong to each. */
+const TREND_GROUPS: { id: "load" | "recovery" | "plan"; title: string; keys: Vital["key"][] }[] = [
+  { id: "load", title: "Load", keys: ["dist", "vert", "acr"] },
+  { id: "recovery", title: "Recovery", keys: ["readiness", "hrv", "rhr", "sleep"] },
+  { id: "plan", title: "Against plan", keys: ["block"] },
+];
+
+/**
+ * Trends — every reading with its 30-day line, grouped, behind the today
+ * view. This is the old eight-tile vitals band (which sat ungrouped at the
+ * top of the training tab) plus the trajectory chart, under three headings
+ * that each open with the reading in words.
+ */
+function TrendsView({ onBack }: { onBack: () => void }) {
   const u = useUnits();
   const { activities } = useStrava();
   const oura = useOura();
@@ -1862,6 +1888,35 @@ function VitalsBand() {
   const sleepS = latestVal((d) => d.total_sleep_s);
   const latest = oura.latest;
 
+  // the same three readings the today view puts in words, so a heading here
+  // can never disagree with the tile that linked to it
+  const load = loadStanding(facts.acr_dist, facts.acr_elev);
+  const recovery = recoveryStanding(oura.days, oura.connected, localDay(new Date(now)));
+  // The tiles below show the newest non-null reading however old it is. When
+  // the ring has stopped recording, each one says which night it is from
+  // instead of passing a months-old number off as last night's.
+  const lastNight = recovery.state === "stale" && recovery.lastDay
+    ? new Date(recovery.lastDay + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })
+    : null;
+  const staleNote = lastNight ? `last recorded ${lastNight}` : null;
+  const groupSummary: Record<"load" | "recovery" | "plan", { text: string; color: string }> = {
+    load: {
+      text: `${load.label} — ${load.detail.toLowerCase()}`,
+      color: load.tone === "warn" ? "var(--ember)" : load.tone === "good" ? "var(--pine)" : load.tone === "watch" ? "var(--lamp)" : "var(--mist-dim)",
+    },
+    recovery: {
+      text: recovery.state === "disconnected" ? "No ring connected"
+        : recovery.state === "stale" ? (lastNight ? `No ring data since ${lastNight}` : "The ring has recorded no nights")
+        : "Recorded last night",
+      color: "var(--mist-dim)",
+    },
+    plan: {
+      text: facts.block_dist_delta_pct == null ? "No block plan to compare against yet"
+        : `${Math.abs(facts.block_dist_delta_pct).toFixed(0)}% ${facts.block_dist_delta_pct >= 0 ? "ahead" : "behind"} on distance so far`,
+      color: "var(--mist-dim)",
+    },
+  };
+
   const vitals: Vital[] = [
     {
       key: "dist",
@@ -1939,7 +1994,7 @@ function VitalsBand() {
     },
     {
       key: "sleep",
-      label: "last night's sleep",
+      label: staleNote ? "sleep" : "last night's sleep",
       value: sleepS != null ? fmtDuration(sleepS) : "—",
       delta: { value: facts.sleep_debt_h != null ? -facts.sleep_debt_h : null, suffix: "h 7d-debt", good: facts.sleep_debt_h != null ? facts.sleep_debt_h <= 0 : null },
       series: seriesOf((d) => (d.total_sleep_s ?? 0) / 3600),
@@ -1948,48 +2003,60 @@ function VitalsBand() {
     },
   ];
 
+  const recoveryKeys = TREND_GROUPS[1].keys;
   return (
-    <section>
-      <SectionTag
-        right={
-          <span className="eyebrow">
-            {oura.connected ? `ring · ${oura.days.length} nights` : "ring not connected"} · strava · {activities.length} runs
-          </span>
-        }
-      >
-        vitals — load × recovery
-      </SectionTag>
-      <div className="vitals-band">
-        {vitals.map((v, i) => (
-          <motion.div
-            key={v.key}
-            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, delay: 0.08 + i * 0.05 }}
-            style={{ padding: "14px 14px 10px", minWidth: 0 }}
-          >
-            <span className="eyebrow" style={{ fontSize: 8.5, whiteSpace: "nowrap", display: "block" }}>{v.label}</span>
-            <div className="numerals" style={{ fontSize: 27, fontWeight: 600, letterSpacing: "-0.04em", marginTop: 7, color: v.value === "—" ? "var(--mist-mute)" : "var(--mist)" }}>
-              {v.value}
-              {v.unit && <span style={{ fontSize: 11, fontWeight: 400, color: "var(--mist-mute)", marginLeft: 4 }}>{v.unit}</span>}
-            </div>
-            <div style={{ marginTop: 4, minHeight: 12, whiteSpace: "nowrap" }}>
-              {v.delta && <Delta value={v.delta.value} suffix={v.delta.suffix} good={v.delta.good} />}
-            </div>
-            <div style={{ marginTop: 8 }}>
-              {v.series.some((x) => x !== 0)
-                ? <Spark values={v.series} color={v.color} height={30} />
-                : <div style={{ height: 30, display: "grid", placeItems: "center", border: "1px dashed var(--edge)" }}>
-                    <span className="eyebrow" style={{ fontSize: 8 }}>no data</span>
-                  </div>}
-            </div>
-            <div className="eyebrow" style={{ fontSize: 8, marginTop: 6, color: "var(--mist-mute)", minHeight: 10 }}>
-              {v.note ?? ""}
-            </div>
-          </motion.div>
-        ))}
+    <section aria-labelledby="trends-h">
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start", paddingTop: 26 }}>
+        <button type="button" className="today-link" onClick={onBack}>← Back to today</button>
+        <div className="eyebrow">
+          last 30 days · {oura.connected ? `ring · ${oura.days.length} nights` : "ring not connected"} · strava · {activities.length} runs
+        </div>
+        <h1 id="trends-h" className="today-headline" style={{ fontSize: "clamp(30px, 4vw, 44px)" }}>Trends</h1>
       </div>
-      {!oura.connected && !oura.loading && <ConnectStrip kind="oura" />}
-      <SleepStagesInline />
+      {TREND_GROUPS.map((g) => (
+        <div key={g.id} className="trend-group" role="group" aria-labelledby={`trend-${g.id}`}>
+          <div className="trend-head">
+            <h2 id={`trend-${g.id}`} className="trend-title">{g.title}</h2>
+            <span style={{ fontSize: 14, color: groupSummary[g.id].color }}>{groupSummary[g.id].text}</span>
+          </div>
+          <div className="trend-tiles">
+            {vitals.filter((v) => g.keys.includes(v.key)).map((v, i) => (
+              <motion.div
+                key={v.key}
+                initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4, delay: 0.08 + i * 0.05 }}
+                style={{ padding: "14px 14px 10px", minWidth: 0 }}
+              >
+                <span className="eyebrow" style={{ fontSize: 8.5, whiteSpace: "nowrap", display: "block" }}>{v.label}</span>
+                <div className="numerals" style={{ fontSize: 27, fontWeight: 600, letterSpacing: "-0.04em", marginTop: 7, color: v.value === "—" ? "var(--mist-mute)" : "var(--mist)" }}>
+                  {v.value}
+                  {v.unit && <span style={{ fontSize: 11, fontWeight: 400, color: "var(--mist-mute)", marginLeft: 4 }}>{v.unit}</span>}
+                </div>
+                <div style={{ marginTop: 4, minHeight: 12, whiteSpace: "nowrap" }}>
+                  {v.delta && <Delta value={v.delta.value} suffix={v.delta.suffix} good={v.delta.good} />}
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  {v.series.some((x) => x !== 0)
+                    ? <Spark values={v.series} color={v.color} height={30} />
+                    : <div style={{ height: 30, display: "grid", placeItems: "center", border: "1px dashed var(--edge)" }}>
+                        <span className="eyebrow" style={{ fontSize: 8 }}>no data</span>
+                      </div>}
+                </div>
+                <div className="eyebrow" style={{ fontSize: 8, marginTop: 6, color: "var(--mist-mute)", minHeight: 10 }}>
+                  {(staleNote && recoveryKeys.includes(v.key) ? staleNote : v.note) ?? ""}
+                </div>
+              </motion.div>
+            ))}
+          </div>
+          {g.id === "recovery" && (
+            <>
+              {!oura.connected && !oura.loading && <ConnectStrip kind="oura" />}
+              <SleepStagesInline />
+            </>
+          )}
+          {g.id === "plan" && <Trajectory />}
+        </div>
+      ))}
     </section>
   );
 }
@@ -3261,6 +3328,7 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
                 send(input);
               }
             }}
+            id="coach-input"
             placeholder="ask the coach…"
             disabled={pending}
             rows={1}
@@ -3733,29 +3801,66 @@ function AppBody() {
   const [view, setViewState] = useState<AppView>(() => {
     // validate rather than cast — a stale or hand-edited key would otherwise
     // render an empty main column with no way back except clearing storage
-    const saved = typeof localStorage === "undefined" ? null : localStorage.getItem("view");
-    return isAppView(saved) ? saved : "training";
+    const saved = typeof localStorage === "undefined" ? null : localStorage.getItem(VIEW_KEY);
+    return isAppView(saved) ? saved : "today";
   });
-  const setView = (v: AppView) => {
+  const setView = useCallback((v: AppView) => {
     setViewState(v);
-    try { localStorage.setItem("view", v); } catch { /* private mode — preference just won't persist */ }
-  };
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* private mode — preference just won't persist */ }
+  }, []);
   const [railOpen, setRailOpen] = useState<boolean>(() =>
     typeof localStorage === "undefined" || localStorage.getItem("rail.open") !== "0"
   );
-  const toggleRail = () => {
-    setRailOpen((open) => {
-      try { localStorage.setItem("rail.open", open ? "0" : "1"); } catch { /* private mode */ }
-      return !open;
-    });
-  };
+  // On today and trends the rail starts CLOSED whatever the preference says:
+  // the today view is the coach's readout in short form, and the full
+  // readout beside it is the wall of text the view exists to get behind.
+  // It opens on request ("ask the coach", "read the full readout", the coach
+  // chip) for this visit only — the remembered preference belongs to the
+  // other tabs and is not touched from here.
+  const [homeRailOpen, setHomeRailOpen] = useState(false);
+  const facts = useFacts();
   // A persisted "race"/"nutrition" survives the race being archived (and is
   // there on every reload before the payload lands). Resolve it to training
   // WITHOUT rewriting the preference: once a race is active again the
   // athlete gets the view they last chose back, instead of having had it
   // quietly overwritten by a loading frame.
   const views = appViews(race, fuelViewHidden(activeRace));
-  const activeView = views.includes(view) ? view : "training";
+  const activeView: AppView = view === "trends" ? "trends" : views.includes(view) ? view : "today";
+  const activeTab = tabOf(activeView);
+  const onHome = activeTab === "today";
+  const railShown = onHome ? homeRailOpen : railOpen;
+  const toggleRail = () => {
+    if (onHome) { setHomeRailOpen((open) => !open); return; }
+    setRailOpen((open) => {
+      try { localStorage.setItem("rail.open", open ? "0" : "1"); } catch { /* private mode */ }
+      return !open;
+    });
+  };
+  // Open the rail from the today view. The rail is display:none until the
+  // class flips, so the focus / scroll has to wait for that paint.
+  const openCoach = (ask: boolean) => {
+    setHomeRailOpen(true);
+    requestAnimationFrame(() => {
+      const input = document.getElementById("coach-input");
+      if (ask && input instanceof HTMLTextAreaElement && !input.disabled) input.focus();
+      else document.querySelector(".rail-sticky")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  };
+  // The connections live at the foot of the training tab. Switch to it, then
+  // open the right drawer once it has mounted (a few frames at most; give up
+  // quietly after a second rather than poll forever).
+  const openSetup = (kind: "google" | "oura") => {
+    setView("training");
+    const started = performance.now();
+    const tryOpen = () => {
+      const el = document.getElementById(`setup-${kind}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.dispatchEvent(new CustomEvent("almanac:open"));
+      } else if (performance.now() - started < 1000) requestAnimationFrame(tryOpen);
+    };
+    requestAnimationFrame(tryOpen);
+  };
   // Race-day mode takes the whole screen: the command bar and the agent
   // rail are desk furniture, and on a phone they cost a third of the page
   // the runner is squinting at. All hooks above run either way, so this is
@@ -3764,9 +3869,9 @@ function AppBody() {
   if (hash === RACE_DAY_HASH) return <RaceDayRoute />;
   return (
     <>
-      <CommandBar view={activeView} setView={setView} railOpen={railOpen} toggleRail={toggleRail} />
+      <CommandBar view={activeTab} setView={setView} railOpen={railShown} toggleRail={toggleRail} />
       <div className="shell">
-        <div className={"ops-grid" + (railOpen ? "" : " rail-hidden")}>
+        <div className={"ops-grid" + (railShown ? "" : " rail-hidden")}>
           {/* main column */}
           <main style={{ minWidth: 0, display: "flex", flexDirection: "column" }}>
             {/* on every view: what this race is, and everything that can be
@@ -3791,7 +3896,10 @@ function AppBody() {
                 its own GET /api/races, and be torn down by the remount the
                 moment the real slug arrived. Gating costs nothing visible —
                 the strip has nothing to say before the payload either. */}
-            {raceResolved && <RaceTopline key={viewingSlug ?? "__generic__"} />}
+            {/* Not on today or trends: the strip is four management actions
+                and a notice, and the opening screen is the one place the
+                app promises not to lead with them. */}
+            {raceResolved && !onHome && <RaceTopline key={viewingSlug ?? "__generic__"} />}
             {/* CommandBar's tablist points aria-controls at THIS element —
                 one dynamically-swapped panel rather than three permanently
                 mounted ones (each view already unmounts/remounts its own
@@ -3802,18 +3910,31 @@ function AppBody() {
                 tab, matching the APG's single-panel SPA pattern. */}
             <div
               role="tabpanel"
-              id={`tabpanel-${activeView}`}
-              aria-labelledby={`tab-${activeView}`}
+              id={`tabpanel-${activeTab}`}
+              aria-labelledby={`tab-${activeTab}`}
               tabIndex={0}
               style={{ display: "flex", flexDirection: "column", minWidth: 0 }}
             >
-              {activeView === "training" ? (
+              {activeView === "today" ? (
+                <TodayView
+                  key={`today-${key}`}
+                  facts={facts}
+                  hasRaceView={views.includes("race")}
+                  onTrends={() => setView("trends")}
+                  onCoach={openCoach}
+                  onView={setView}
+                  onSetup={openSetup}
+                />
+              ) : activeView === "trends" ? (
+                <div key={`trends-${key}`}><TrendsView onBack={() => setView("today")} /></div>
+              ) : activeView === "training" ? (
                 <>
                   {/* no race, no ribbon: there is no course, countdown or
                       elevation profile to put in it (PRD §6) */}
                   {race && <RaceRibbon race={race} readOnly={!!viewing} />}
-                  <div key={`vitals-${key}`}><VitalsBand /></div>
-                  <div key={`traj-${key}`}><Trajectory /></div>
+                  {/* the vitals band and the trajectory chart moved to the
+                      trends view (reached from today) — this tab is the plan
+                      and the log */}
                   <div key={`road-${key}`}><RoadAhead /></div>
                   <div key={`log-${key}`}><LogTable /></div>
                   <SetupDrawer />

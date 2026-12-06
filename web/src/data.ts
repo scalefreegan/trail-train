@@ -324,6 +324,9 @@ export type AgentReadout = {
   watch_outs?: string[];
   recommendations?: string[];
   plan_blocks?: PlanBlock[];
+  /** The short form the today view renders. Absent on a coach.json written
+      before it existed; read it through today/standing.ts `readBrief`. */
+  brief?: unknown;
 };
 
 export type TemporaryContextItem = {

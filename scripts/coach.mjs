@@ -23,6 +23,7 @@ import { loadFactsFromRoot } from "./facts.mjs";
 import { loadState, saveState, mergeAgentUpdate } from "./state.mjs";
 import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { runClaudeJson, extractJson } from "./agent-run.mjs";
+import { normalizeBrief } from "./coach-brief.mjs";
 import { COACH_MODEL, coachFocus, readoutSystemPrompt, chatSystemPrompt } from "./coach-prompt.mjs";
 
 const ROOT = projectRoot();
@@ -172,6 +173,11 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
   };
   // new_context_items is merge input for state.json, not readout content
   delete payload.new_context_items;
+  // The today view renders `brief` as written, so it is cleaned here or
+  // dropped: with no brief the view falls back to the long summary.
+  const brief = normalizeBrief(readout.brief);
+  if (brief) payload.brief = brief;
+  else delete payload.brief;
 
   await writeJsonAtomic(OUT_PATH, payload);
   await fs.unlink(factsPath).catch(() => {});

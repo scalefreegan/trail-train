@@ -156,5 +156,5 @@ test('the hold survives a reload, and ← dashboard leaves race-day mode', async
   await page.getByRole('button', { name: /dashboard/i }).click()
   await expect(page).toHaveURL(/#?$/)
   expect(new URL(page.url()).hash).toBe('')
-  await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+  await expect(page.getByText(/^the log$/i)).toBeVisible()
 })

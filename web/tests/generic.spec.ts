@@ -20,19 +20,16 @@ test('the generic dashboard renders every panel with a clean console', async ({ 
 
   await expect(page).toHaveTitle('Trail Train')
 
-  // The four panels, by their section tags. Deliberately NOT getByRole
+  // The training tab's panels, by their section tags (the vitals and the
+  // trajectory live on the trends view now — today.spec.ts covers them). Deliberately NOT getByRole
   // ('heading'): the titles are rendered by a <SectionTag> span, and the only
   // <h1> in the app is the race hero, which generic mode does not have.
-  await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
-  await expect(page.getByText(/trajectory — last \d+ weeks/i)).toBeVisible()
   await expect(page.getByText(/the road ahead — \d+ days/i)).toBeVisible()
   await expect(page.getByText(/^the log$/i)).toBeVisible()
 
-  // The panels are populated, not just present: each of these numbers only
-  // appears once its snapshot has been read and reduced.
-  await expect(page.getByText(/ring · \d+ nights · strava · \d+ runs/i)).toBeVisible()
-  await expect(page.getByText(/7d distance/i)).toBeVisible()
-  await expect(page.getByText(/resting hr/i)).toBeVisible()
+  // The log is populated, not just present: its count only appears once
+  // the Strava snapshot has been read and reduced.
+  await expect(page.getByText(/\d+ activities/i)).toBeVisible()
 
   // Generic mode, stated by the switcher chip itself.
   await expect(switcherButton(page)).toContainText(/no race/i)

@@ -29,7 +29,7 @@ const VIEWS: ViewCheck[] = [
     name: 'training',
     open: async (page) => {
       await page.getByRole('tab', { name: /^training$/i }).click()
-      await expect(page.getByText(/vitals — load × recovery/i)).toBeVisible()
+      await expect(page.getByText(/^the log$/i)).toBeVisible()
     },
   },
   {
