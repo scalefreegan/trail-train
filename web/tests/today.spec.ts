@@ -280,3 +280,55 @@ test('a running sync never pushes settings off the bar: the mid stats give way, 
     await expect(page.getByRole('button', { name: /resync$/i }).first()).toBeVisible()
   }
 })
+
+test('the ways down sit with the coach buttons, and each deeper view folds by kind of data', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  // the three ways down are buttons in the lede, next to the coach's own
+  const nav = page.getByRole('navigation', { name: 'Go deeper' })
+  await expect(nav.getByRole('button')).toHaveText(['Trends', 'Plan and run log', 'Race plan'])
+  const ask = await page.getByRole('button', { name: 'Ask the coach' }).boundingBox()
+  const first = await nav.getByRole('button', { name: 'Trends' }).boundingBox()
+  expect(first!.y - (ask!.y + ask!.height)).toBeLessThan(80)
+  expect(first!.height).toBeGreaterThanOrEqual(40)
+
+  // trends: three folds; closing one keeps its one-line summary and hides its tiles
+  await nav.getByRole('button', { name: 'Trends' }).click()
+  const load = page.getByRole('group', { name: 'Load' })
+  const toggle = load.getByRole('button', { name: 'Load' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(load.getByText('7d distance')).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(load.getByText('7d distance')).toBeHidden()
+  await expect(load.locator('.fold-summary')).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Recovery' }).getByText(/readiness/i).first()).toBeVisible()
+
+  // remembered across a reload (trends itself is not, so come back to it)
+  await page.reload()
+  await page.getByRole('navigation', { name: 'Go deeper' }).getByRole('button', { name: 'Trends' }).click()
+  await expect(page.getByRole('group', { name: 'Load' }).getByRole('button', { name: 'Load' })).toHaveAttribute('aria-expanded', 'false')
+
+  // collapse all, then expand all
+  await page.getByRole('button', { name: 'Collapse all' }).click()
+  for (const name of ['Load', 'Recovery', 'Against plan']) {
+    await expect(page.getByRole('group', { name, exact: true }).getByRole('button', { name, exact: true })).toHaveAttribute('aria-expanded', 'false')
+  }
+  await page.getByRole('button', { name: 'Expand all' }).click()
+  await expect(page.getByRole('group', { name: 'Load' }).getByText('7d distance')).toBeVisible()
+
+  // training: plan, log and connections fold separately
+  await page.getByRole('button', { name: '← Back to today' }).click()
+  await page.getByRole('navigation', { name: 'Go deeper' }).getByRole('button', { name: 'Plan and run log' }).click()
+  const log = page.getByRole('group', { name: 'Run log' })
+  await expect(log.getByText('the log')).toBeVisible()
+  await log.getByRole('button', { name: 'Run log' }).click()
+  await expect(log.getByText('the log')).toBeHidden()
+  await expect(page.getByRole('group', { name: 'Plan', exact: true }).getByText(/the road ahead/i)).toBeVisible()
+
+  // race: the plan and the model check fold separately
+  await page.getByRole('tab', { name: /^race$/i }).click()
+  await expect(page.getByRole('group', { name: 'Race-day plan' }).getByRole('button', { name: 'Race-day plan' })).toHaveAttribute('aria-expanded', 'true')
+  await page.getByRole('button', { name: 'Collapse all' }).click()
+  await expect(page.getByRole('group', { name: 'Race-day plan' }).getByRole('button', { name: 'Race-day plan' })).toHaveAttribute('aria-expanded', 'false')
+})

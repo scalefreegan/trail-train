@@ -39,6 +39,8 @@ import type { VisualInput } from "./themes/visual";
 import type { ActiveRaceResponse, RaceKind } from "./race/types";
 import { isTuneUp } from "./race/features";
 import { TodayView } from "./today/TodayView";
+import { Fold, FoldAll } from "./fold";
+import { setFolds } from "./foldStore";
 import { codeChip, codeBlock, olStyle, linkLamp } from "./setup/styles";
 import { GoogleSetupSteps, OuraSetupSteps } from "./setup/steps";
 import { loadStanding, localDay, recoveryStanding } from "./today/standing";
@@ -130,6 +132,10 @@ function BarStat({ label, value, accent }: { label: string; value: string; accen
     </div>
   );
 }
+
+/** The folds on the training and race tabs, for their "collapse all". */
+const TRAINING_FOLDS = ["training.course", "training.plan", "training.log", "training.connections"];
+const RACE_FOLDS = ["race.climbs", "race.plan", "race.model"];
 
 /** "trends" is a view but not a tab: it is the today view's detail page,
     reached from it and shown under its tab (see `tabOf`). */
@@ -2009,18 +2015,20 @@ function TrendsView({ onBack, onSetup }: { onBack: () => void; onSetup: (kind: "
   return (
     <section aria-labelledby="trends-h">
       <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start", paddingTop: 26 }}>
-        <button type="button" className="today-link" onClick={onBack}>← Back to today</button>
+        <div className="view-head">
+          <button type="button" className="today-link" onClick={onBack}>← Back to today</button>
+          <FoldAll ids={TREND_GROUPS.map((g) => `trends.${g.id}`)} />
+        </div>
         <div className="eyebrow">
           last 30 days · {oura.connected ? `ring · ${oura.days.length} nights` : "ring not connected"} · strava · {activities.length} runs
         </div>
         <h1 id="trends-h" className="today-headline" style={{ fontSize: "clamp(30px, 4vw, 44px)" }}>Trends</h1>
       </div>
       {TREND_GROUPS.map((g) => (
-        <div key={g.id} className="trend-group" role="group" aria-labelledby={`trend-${g.id}`}>
-          <div className="trend-head">
-            <h2 id={`trend-${g.id}`} className="trend-title">{g.title}</h2>
-            <span style={{ fontSize: 14, color: groupSummary[g.id].color }}>{groupSummary[g.id].text}</span>
-          </div>
+        <Fold
+          key={g.id} id={`trends.${g.id}`} title={g.title}
+          summary={<span style={{ color: groupSummary[g.id].color }}>{groupSummary[g.id].text}</span>}
+        >
           <div className={"trend-tiles" + (g.keys.length === 1 ? " single" : "")}>
             {vitals.filter((v) => g.keys.includes(v.key)).map((v, i) => (
               <motion.div
@@ -2058,7 +2066,7 @@ function TrendsView({ onBack, onSetup }: { onBack: () => void; onSetup: (kind: "
             </>
           )}
           {g.id === "plan" && <Trajectory />}
-        </div>
+        </Fold>
       ))}
     </section>
   );
@@ -3565,8 +3573,10 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     if (onSetup) { onSetup(); return; }
     const el = document.getElementById(copy.target);
     if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    setFolds(["training.connections"], true);
     el.dispatchEvent(new CustomEvent("trailtrain:open"));
+    // after the fold has opened: a hidden section has nowhere to scroll to
+    requestAnimationFrame(() => el.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
   return (
     <div style={{
@@ -3807,6 +3817,7 @@ function AppBody() {
   // quietly after a second rather than poll forever).
   const openSetup = (kind: "google" | "oura") => {
     setViewState("training");
+    setFolds(["training.connections"], true); // the steps are no use inside a closed section
     const started = performance.now();
     const tryOpen = () => {
       const el = document.getElementById(`setup-${kind}`);
@@ -3900,13 +3911,24 @@ function AppBody() {
                 <>
                   {/* no race, no ribbon: there is no course, countdown or
                       elevation profile to put in it (PRD §6) */}
-                  {race && <RaceRibbon race={race} readOnly={!!viewing} />}
+                  <div className="view-head"><FoldAll ids={TRAINING_FOLDS} /></div>
+                  {race && (
+                    <Fold id="training.course" title="Course" summary="the race, its profile and the countdown">
+                      <RaceRibbon race={race} readOnly={!!viewing} />
+                    </Fold>
+                  )}
                   {/* the vitals band and the trajectory chart moved to the
                       trends view (reached from today) — this tab is the plan
                       and the log */}
-                  <div key={`road-${key}`}><RoadAhead /></div>
-                  <div key={`log-${key}`}><LogTable /></div>
-                  <SetupDrawer />
+                  <Fold id="training.plan" title="Plan" summary="your calendar and the six weeks ahead">
+                    <div key={`road-${key}`}><RoadAhead /></div>
+                  </Fold>
+                  <Fold id="training.log" title="Run log" summary="every activity, newest last">
+                    <div key={`log-${key}`}><LogTable /></div>
+                  </Fold>
+                  <Fold id="training.connections" title="Connections" summary="Strava, ring, calendar and coach setup">
+                    <SetupDrawer />
+                  </Fold>
                 </>
               ) : activeView === "race" ? (
                 <div key={`race-${key}`}>
@@ -3921,9 +3943,16 @@ function AppBody() {
                         gate off the same instance rather than fetching the active
                         race a second time, so it lives inside the provider too. */}
                     <RacePlanProvider>
-                      <ClimbComparison />
-                      <RacePlanner />
-                      <ModelCheck />
+                      <div className="view-head"><FoldAll ids={RACE_FOLDS} /></div>
+                      <Fold id="race.climbs" title="Climbs" summary="this course's climbs against ones you have run">
+                        <ClimbComparison />
+                      </Fold>
+                      <Fold id="race.plan" title="Race-day plan" summary="pace, aid stations, crew and the clock">
+                        <RacePlanner />
+                      </Fold>
+                      <Fold id="race.model" title="Model check" summary="how the pace model has held against your runs">
+                        <ModelCheck />
+                      </Fold>
                     </RacePlanProvider>
                   </RaceErrorBoundary>
                 </div>

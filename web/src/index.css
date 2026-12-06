@@ -267,10 +267,27 @@ a { color: inherit; }
   padding-top: 22px; border-top: 1px solid var(--edge);
 }
 
+/* ---- folds: sections that close to a title and a one-line summary ---- */
+.fold { margin-top: 22px; border-top: 1px solid var(--edge); padding-top: 14px; min-width: 0; }
+/* a fold whose section rendered nothing (a panel switched off for this race) */
+.fold:has(> .fold-body:empty) { display: none; }
+.fold-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; }
+.fold-title { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: 22px; letter-spacing: -0.02em; }
+.fold-title button { display: inline-flex; align-items: baseline; gap: 10px; min-height: 40px; color: var(--mist); text-align: left; }
+.fold-title button:hover { color: var(--lamp); }
+.fold-title button:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.fold-mark { font-family: var(--font-mono); font-size: 16px; color: var(--lamp); width: 12px; display: inline-block; }
+.fold-summary { font-size: 14px; color: var(--mist-dim); min-width: 0; }
+.fold-body { margin-top: 12px; min-width: 0; }
+.fold-all { margin-left: auto; }
+.view-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; }
+
+/* ---- today: the ways down, as prominent as the coach's own buttons ---- */
+.today-nav { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.today-btn.nav { border-color: var(--lamp-deep); color: var(--lamp); }
+.today-btn.nav:hover { background: var(--lamp-glow); }
+
 /* ---- trends view ---- */
-.trend-group { display: flex; flex-direction: column; gap: 12px; margin-top: 30px; }
-.trend-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
-.trend-title { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: 24px; letter-spacing: -0.02em; color: var(--mist); }
 /* Each tile carries its own border (not a 1px gap over an edge-coloured
    container, as the old eight-across band did): these grids wrap, and the
    empty cells of a short last row would otherwise show as edge-coloured
