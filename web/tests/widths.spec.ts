@@ -26,6 +26,28 @@ type ViewCheck = { name: string; open: (page: Page) => Promise<void> }
 /** Every top-level surface a width can break, and how to get to it. */
 const VIEWS: ViewCheck[] = [
   {
+    // the opening screen: the rail starts closed here, so its grid is not
+    // the other tabs' grid at 1024 and 1280
+    name: 'today',
+    open: async (page) => {
+      await page.getByRole('tab', { name: /^today$/i }).click()
+      await expect(page.getByRole('heading', { name: 'The week ahead' })).toBeVisible()
+      await expect(page.getByRole('region', { name: 'Where you stand' }).getByText(/readiness/)).toBeVisible()
+    },
+  },
+  {
+    // the vitals tiles and the trajectory chart — the most overflow-prone
+    // content in the app (a wrapping tile grid, nowrap captions, SVG axis
+    // labels) — live here since they left the training tab
+    name: 'trends',
+    open: async (page) => {
+      await page.getByRole('region', { name: 'Where you stand' }).getByRole('button', { name: 'See trends' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Trends' })).toBeVisible()
+      await expect(page.getByRole('group', { name: 'Recovery' }).locator('svg').first()).toBeVisible()
+      await expect(page.getByRole('group', { name: 'Against plan' }).getByText(/trajectory — /i)).toBeVisible()
+    },
+  },
+  {
     name: 'training',
     open: async (page) => {
       await page.getByRole('tab', { name: /^training$/i }).click()

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useAgentReadout, useBlockConfig, useGoogleCal, useOura, useStrava, useUnits,
   daysUntil, isPast, fmtDuration, type CoachFacts,
@@ -58,25 +58,39 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
   const { race, viewing, totalWeeks } = useBlockConfig();
   const [whyOpen, setWhyOpen] = useState(false);
   const [openDay, setOpenDay] = useState<string | null>(null);
-  // anchored once per mount: AppBody remounts this view on every resync
-  const [now] = useState(() => new Date());
+  // "Now" is state, not a render-time Date: re-read each minute and when the
+  // tab comes back to the front, but only replaced when the calendar DAY
+  // changes — so a tab left open overnight rolls its "Today" row, its week
+  // and its "written yesterday" notice without re-rendering every minute.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const tick = () => setNow((prev) => {
+      const next = new Date();
+      return localDay(next) === localDay(prev) ? prev : next;
+    });
+    const id = setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
+  }, []);
   const today = localDay(now);
 
   const brief = readBrief(agent?.brief);
-  const age = briefAgeDays(agent?.generated_at, now);
+  const age = briefAgeDays(brief?.for_date ?? null, agent?.generated_at, now);
   const days = upcomingDays(brief, today);
   const totalMi = days.reduce((s, d) => s + (d.dist_mi ?? 0), 0);
   const totalFt = days.reduce((s, d) => s + (d.elev_ft ?? 0), 0);
 
-  const load = loadStanding(facts.acr_dist, facts.acr_elev);
+  const load = loadStanding(facts.acr_dist, facts.acr_elev, facts.d28_dist_mi);
   const recovery = recoveryStanding(oura.days, oura.connected, today);
   const nudge = needsYou({
     calendarConnected: cal.connected, calendarFetchedAt: cal.data?.fetched_at ?? null, recovery, now,
   });
 
   const dateLine = `${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()]}, ${MONTH[now.getMonth()]} ${now.getDate()}`;
-  // a block week only means something for a race being trained for
-  const weekLine = race && !viewing ? ` · block week ${currentWeek} of ${totalWeeks}` : "";
+  // a block week only means something for a race being trained for, and
+  // only until it has been run
+  const racePast = race ? isPast(race.date) : false;
+  const weekLine = race && !viewing && !racePast ? ` · block week ${currentWeek} of ${totalWeeks}` : "";
 
   const amount = (d: BriefDay) => {
     const parts: string[] = [];
@@ -118,7 +132,7 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
             {brief && brief.reasons.length > 0 && (
               <button
                 type="button" className="today-btn"
-                aria-expanded={whyOpen} aria-controls="today-why"
+                aria-expanded={whyOpen} aria-controls={whyOpen ? "today-why" : undefined}
                 onClick={() => setWhyOpen((o) => !o)}
               >
                 {whyOpen ? "Hide the reasoning" : "Show the reasoning"}
@@ -130,8 +144,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
         {brief && whyOpen && (
           <div id="today-why" className="today-card" style={{ maxWidth: 680, display: "flex", flexDirection: "column", gap: 10 }}>
             <div className="eyebrow">Why the coach says this</div>
-            {brief.reasons.map((r) => (
-              <p key={r.title} style={{ fontSize: 15, lineHeight: 1.5 }}>
+            {brief.reasons.map((r, i) => (
+              <p key={i} style={{ fontSize: 15, lineHeight: 1.5 }}>
                 <strong>{r.title}.</strong> <span style={{ color: "var(--mist-dim)" }}>{r.detail}</span>
               </p>
             ))}
@@ -174,7 +188,7 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
                   <div style={{ flexBasis: "100%", paddingLeft: 80, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
                     <button
                       type="button" className="today-link"
-                      aria-expanded={open} aria-controls={`today-detail-${d.date}`}
+                      aria-expanded={open} aria-controls={open ? `today-detail-${d.date}` : undefined}
                       onClick={() => setOpenDay(open ? null : d.date)}
                     >
                       {open ? "Hide details" : "Session details"}
@@ -228,7 +242,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
                 <div style={{ fontSize: 13, color: "var(--mist-dim)" }}>
                   {[recovery.hrv != null ? `HRV ${Math.round(recovery.hrv)} ms` : null,
                     recovery.sleepS != null ? `slept ${fmtDuration(recovery.sleepS)}` : null]
-                    .filter(Boolean).join(" · ") || "Recorded last night"}
+                    .filter(Boolean).join(" · ") || "Recorded"}
+                  {recovery.daysAgo > 0 && ` · night of ${shortDate(recovery.lastDay)}`}
                 </div>
               </>
             ) : (
@@ -262,11 +277,13 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView, onSet
       <div className="today-foot">
         {race && (
           <div style={{ flex: "1 1 300px", minWidth: 0 }}>
-            <div className="eyebrow">{viewing ? "Race on screen · not the training target" : "Next race"}</div>
+            <div className="eyebrow">
+              {viewing ? "Race on screen · not the training target" : racePast ? "Race day has passed" : "Next race"}
+            </div>
             <div style={{ fontFamily: "var(--font-display)", fontWeight: 600, fontSize: 22 }}>{race.name}</div>
             <div style={{ fontSize: 13, color: "var(--mist-dim)" }}>
               {race.date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: race.timeZone })}
-              {!isPast(race.date) && ` · ${countdown(daysUntil(race.date))}`}
+              {!racePast && ` · ${countdown(daysUntil(race.date))}`}
             </div>
           </div>
         )}

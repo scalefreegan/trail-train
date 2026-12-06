@@ -135,10 +135,9 @@ type AppView = "today" | "trends" | "training" | "race" | "nutrition";
 type AppTab = Exclude<AppView, "trends">;
 /** Every tab the app can offer — NOT the set on offer right now. */
 const ALL_APP_TABS: AppTab[] = ["today", "training", "race", "nutrition"];
-/** Every view the app can render — the set a persisted preference is
-    validated against. */
-const isAppView = (v: string | null): v is AppView =>
-  v != null && (v === "trends" || (ALL_APP_TABS as string[]).includes(v));
+/** A persisted preference is validated against the TABS: "trends" is never
+    remembered — a reload from it opens today, the page it belongs to. */
+const isAppTab = (v: string | null): v is AppTab => v != null && (ALL_APP_TABS as string[]).includes(v);
 /** The tab a view lives under. */
 const tabOf = (v: AppView): AppTab => (v === "trends" ? "today" : v);
 /** Where the chosen view is remembered. A new key rather than the old
@@ -1806,7 +1805,7 @@ const TREND_GROUPS: { id: "load" | "recovery" | "plan"; title: string; keys: Vit
  * top of the training tab) plus the trajectory chart, under three headings
  * that each open with the reading in words.
  */
-function TrendsView({ onBack }: { onBack: () => void }) {
+function TrendsView({ onBack, onSetup }: { onBack: () => void; onSetup: (kind: "google" | "oura") => void }) {
   const u = useUnits();
   const { activities } = useStrava();
   const oura = useOura();
@@ -1890,7 +1889,7 @@ function TrendsView({ onBack }: { onBack: () => void }) {
 
   // the same three readings the today view puts in words, so a heading here
   // can never disagree with the tile that linked to it
-  const load = loadStanding(facts.acr_dist, facts.acr_elev);
+  const load = loadStanding(facts.acr_dist, facts.acr_elev, facts.d28_dist_mi);
   const recovery = recoveryStanding(oura.days, oura.connected, localDay(new Date(now)));
   // The tiles below show the newest non-null reading however old it is. When
   // the ring has stopped recording, each one says which night it is from
@@ -1907,7 +1906,8 @@ function TrendsView({ onBack }: { onBack: () => void }) {
     recovery: {
       text: recovery.state === "disconnected" ? "No ring connected"
         : recovery.state === "stale" ? (lastNight ? `No ring data since ${lastNight}` : "The ring has recorded no nights")
-        : "Recorded last night",
+        : recovery.daysAgo === 0 ? "Recorded last night"
+        : `Latest night recorded: ${new Date(recovery.lastDay + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })}`,
       color: "var(--mist-dim)",
     },
     plan: {
@@ -2019,7 +2019,7 @@ function TrendsView({ onBack }: { onBack: () => void }) {
             <h2 id={`trend-${g.id}`} className="trend-title">{g.title}</h2>
             <span style={{ fontSize: 14, color: groupSummary[g.id].color }}>{groupSummary[g.id].text}</span>
           </div>
-          <div className="trend-tiles">
+          <div className={"trend-tiles" + (g.keys.length === 1 ? " single" : "")}>
             {vitals.filter((v) => g.keys.includes(v.key)).map((v, i) => (
               <motion.div
                 key={v.key}
@@ -2050,7 +2050,8 @@ function TrendsView({ onBack }: { onBack: () => void }) {
           </div>
           {g.id === "recovery" && (
             <>
-              {!oura.connected && !oura.loading && <ConnectStrip kind="oura" />}
+              {/* the setup steps live on the training tab, not here */}
+              {!oura.connected && !oura.loading && <ConnectStrip kind="oura" onSetup={() => onSetup("oura")} />}
               <SleepStagesInline />
             </>
           )}
@@ -3551,11 +3552,15 @@ function TypingDots() {
 /*  Connection strips + footer setup drawer                            */
 /* ------------------------------------------------------------------ */
 
-function ConnectStrip({ kind }: { kind: "oura" | "google" }) {
+/** `onSetup` is for a strip rendered where the setup drawer is NOT on the
+    page (the trends view): without it the button looks for the drawer in
+    the current view, which is right on the training tab and nowhere else. */
+function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: () => void }) {
   const copy = kind === "oura"
     ? { label: "ring not connected", text: "Sleep, readiness, HRV and resting HR via Oura's OAuth2 — setup runs locally.", target: "setup-oura" }
     : { label: "calendar not connected", text: "Google Calendar gives the coach schedule context — travel, races, work blocks.", target: "setup-google" };
   const scroll = () => {
+    if (onSetup) { onSetup(); return; }
     const el = document.getElementById(copy.target);
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3802,11 +3807,26 @@ function AppBody() {
     // validate rather than cast — a stale or hand-edited key would otherwise
     // render an empty main column with no way back except clearing storage
     const saved = typeof localStorage === "undefined" ? null : localStorage.getItem(VIEW_KEY);
-    return isAppView(saved) ? saved : "today";
+    return isAppTab(saved) ? saved : "today";
   });
-  const setView = useCallback((v: AppView) => {
+  // A TAB CLICK is the only thing that is remembered. Everything the app
+  // does on the athlete's behalf — opening trends, following "reconnect
+  // calendar" to the training tab's setup drawer — moves the view for now
+  // and leaves the opening screen they chose alone.
+  const setView = useCallback((v: AppTab) => {
     setViewState(v);
     try { localStorage.setItem(VIEW_KEY, v); } catch { /* private mode — preference just won't persist */ }
+  }, []);
+  // In-page navigation (today ⇄ trends, the "go deeper" links). Unlike a tab
+  // click, the control that was clicked unmounts with the view it sat in and
+  // usually sat far down the page — so the new view would open scrolled to
+  // wherever the old one was, with keyboard focus dropped to <body>. The
+  // effect below puts both at the top of the panel, once the view has swapped.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const landRef = useRef(false);
+  const goTo = useCallback((v: AppView) => {
+    landRef.current = true;
+    setViewState(v);
   }, []);
   const [railOpen, setRailOpen] = useState<boolean>(() =>
     typeof localStorage === "undefined" || localStorage.getItem("rail.open") !== "0"
@@ -3827,6 +3847,12 @@ function AppBody() {
   const views = appViews(race, fuelViewHidden(activeRace));
   const activeView: AppView = view === "trends" ? "trends" : views.includes(view) ? view : "today";
   const activeTab = tabOf(activeView);
+  useEffect(() => {
+    if (!landRef.current) return;
+    landRef.current = false;
+    window.scrollTo(0, 0);
+    panelRef.current?.focus({ preventScroll: true });
+  }, [activeView]);
   const onHome = activeTab === "today";
   const railShown = onHome ? homeRailOpen : railOpen;
   const toggleRail = () => {
@@ -3850,13 +3876,18 @@ function AppBody() {
   // open the right drawer once it has mounted (a few frames at most; give up
   // quietly after a second rather than poll forever).
   const openSetup = (kind: "google" | "oura") => {
-    setView("training");
+    setViewState("training");
     const started = performance.now();
     const tryOpen = () => {
       const el = document.getElementById(`setup-${kind}`);
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
         el.dispatchEvent(new CustomEvent("almanac:open"));
+        // Not a smooth scroll: the training tab's panels are still mounting
+        // above the drawer, and an animated scroll aims at where the drawer
+        // WAS when it started. Jump, then jump again once the page above has
+        // had a moment to reach its height.
+        el.scrollIntoView({ block: "start" });
+        setTimeout(() => document.getElementById(`setup-${kind}`)?.scrollIntoView({ block: "start" }), 250);
       } else if (performance.now() - started < 1000) requestAnimationFrame(tryOpen);
     };
     requestAnimationFrame(tryOpen);
@@ -3913,20 +3944,24 @@ function AppBody() {
               id={`tabpanel-${activeTab}`}
               aria-labelledby={`tab-${activeTab}`}
               tabIndex={0}
+              ref={panelRef}
               style={{ display: "flex", flexDirection: "column", minWidth: 0 }}
             >
               {activeView === "today" ? (
+                // NOT keyed on the resync pulse like the panels below: its
+                // hooks refetch on the pulse by themselves, and a remount
+                // would shut the reasoning the athlete is reading and flash
+                // "loading the coach" over a readout that is already here.
                 <TodayView
-                  key={`today-${key}`}
                   facts={facts}
                   hasRaceView={views.includes("race")}
-                  onTrends={() => setView("trends")}
+                  onTrends={() => goTo("trends")}
                   onCoach={openCoach}
-                  onView={setView}
+                  onView={goTo}
                   onSetup={openSetup}
                 />
               ) : activeView === "trends" ? (
-                <div key={`trends-${key}`}><TrendsView onBack={() => setView("today")} /></div>
+                <div key={`trends-${key}`}><TrendsView onBack={() => goTo("today")} onSetup={openSetup} /></div>
               ) : activeView === "training" ? (
                 <>
                   {/* no race, no ribbon: there is no course, countdown or

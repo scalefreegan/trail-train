@@ -1,4 +1,4 @@
-import { test, expect, setActiveRace, MM } from './trail-train'
+import { test, expect, setActiveRace, switcherButton, raceActions, MM } from './trail-train'
 
 /**
  * The today view — the app's opening screen — and the trends view behind it.
@@ -37,9 +37,18 @@ test('a fresh page opens on today: the brief, seven days, three readings, and no
   await expect(stand.getByText(/readiness/)).toBeVisible()
   await expect(page.getByText('Needs you')).toHaveCount(0)
 
+  // a fresh brief carries no "written N days ago" notice
+  await expect(page.getByText(/^Written /)).toHaveCount(0)
+
   // what the opening screen leaves out: the long readout (the rail is shut),
-  // the race strip's management actions, and the reasoning until asked
+  // the race strip's management actions, and the reasoning until asked.
+  // The strip only mounts once the race payload has resolved, so wait for
+  // something else that needs that payload before calling it absent.
+  await expect(page.getByRole('button', { name: 'Race plan' })).toBeVisible()
+  // (the fixture race has been run; a race still ahead reads "Next race")
+  await expect(page.getByText(/^(Next race|Race day has passed)$/)).toBeVisible()
   await expect(page.getByText(/Keep the next two weeks boring/)).toBeHidden()
+  await expect(raceActions(page)).toHaveCount(0)
   await expect(page.getByRole('button', { name: /review…/i })).toHaveCount(0)
   await expect(page.getByText('Why the coach says this')).toHaveCount(0)
   await expect(page.getByText(/Start at 06:00 and hold/)).toHaveCount(0)
@@ -84,8 +93,15 @@ test('ask the coach opens the rail with the cursor in its input, for this visit 
 
 test('trends groups every reading under load, recovery and plan, and comes back to today', async ({ page, trouble }) => {
   await page.goto('/')
-  await page.getByRole('region', { name: 'Where you stand' }).getByRole('button', { name: 'See trends' }).click()
+  // from the foot of the page, so there is a scroll position to lose
+  const deeper = page.getByRole('button', { name: 'Trends', exact: true })
+  await deeper.scrollIntoViewIfNeeded()
+  await deeper.click()
   await expect(page.getByRole('heading', { level: 1, name: 'Trends' })).toBeVisible()
+  // the link that was clicked is gone with the view it sat in: the new view
+  // opens at its top with focus on the panel, not scrolled down with focus on <body>
+  await expect(page.getByRole('tabpanel')).toBeFocused()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
   // trends is today's detail page: the today tab stays the selected one
   await expect(page.getByRole('tab', { name: /^today$/i })).toHaveAttribute('aria-selected', 'true')
 
@@ -93,17 +109,25 @@ test('trends groups every reading under load, recovery and plan, and comes back 
   for (const label of ['7d distance', '7d vert', 'acute : chronic']) await expect(load.getByText(label, { exact: true })).toBeVisible()
   const recovery = page.getByRole('group', { name: 'Recovery' })
   for (const label of ['readiness', 'hrv', 'resting hr', "last night's sleep"]) await expect(recovery.getByText(label, { exact: true })).toBeVisible()
-  await expect(recovery.getByText('Recorded last night')).toBeVisible()
+  // the fixture ring's newest night is yesterday's, and the heading names it
+  await expect(recovery.getByText(/^Latest night recorded: \w+ \d+$/)).toBeVisible()
   const plan = page.getByRole('group', { name: 'Against plan' })
   await expect(plan.getByText('block vs plan', { exact: true })).toBeVisible()
   await expect(plan.getByText(/trajectory — /i)).toBeVisible()
   // every tile drew a line, not the "no data" placeholder
-  await expect(page.locator('.trend-tiles svg')).toHaveCount(8)
+  for (const [group, tiles] of [[load, 3], [recovery, 4], [plan, 1]] as const) {
+    await expect(group.locator('.trend-tiles svg')).toHaveCount(tiles)
+  }
 
-  // a reload stays on trends; back returns to today
-  await page.reload()
-  await expect(page.getByRole('heading', { level: 1, name: 'Trends' })).toBeVisible()
+  // back returns to today, at the top, with focus on the panel again
   await page.getByRole('button', { name: /back to today/i }).click()
+  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  await expect(page.getByRole('tabpanel')).toBeFocused()
+
+  // trends is never the remembered view: a reload from it opens today
+  await page.getByRole('region', { name: 'Where you stand' }).getByRole('button', { name: 'See trends' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Trends' })).toBeVisible()
+  await page.reload()
   await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
   expect(trouble.all(), 'the trends view must load without complaint').toEqual([])
 })
@@ -117,6 +141,49 @@ test('the plan link lands on the training tab, where the vitals band no longer i
   await expect(page.getByText(/trajectory — /i)).toHaveCount(0)
   // the race strip is back on this tab
   await expect(page.getByRole('button', { name: /review…/i })).toBeVisible()
+
+  // following a link is not choosing an opening screen: a reload is today again…
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  // …but clicking the tab is
+  await page.getByRole('tab', { name: /^training$/i }).click()
+  await page.reload()
+  await expect(page.getByRole('tab', { name: /^training$/i })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('the old stored tab does not keep anyone off today', async ({ page }) => {
+  // what every existing install has in storage from before the today view
+  await page.addInitScript(() => localStorage.setItem('view', 'training'))
+  await page.goto('/')
+  await expect(page.getByRole('tab', { name: /^today$/i })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('view.v2'))).toBeNull()
+})
+
+test('two days later the same readout says so: aged brief, shorter week, stale ring', async ({ page }) => {
+  // the fixtures are anchored at launch; move the BROWSER two days on
+  await page.clock.install({ time: Date.now() + 2 * 86_400_000 })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Written 2 days ago' })).toBeVisible()
+
+  // the two days that have passed are gone from the week; what was day 3 is today
+  const rows = page.getByRole('region', { name: 'The week ahead' }).locator('.today-row')
+  await expect(rows).toHaveCount(5)
+  await expect(rows.first()).toContainText('Today')
+  await expect(rows.first()).toContainText('Easy, flat')
+
+  // the ring's newest night is now three days old: not last night
+  const stand = page.getByRole('region', { name: 'Where you stand' })
+  await expect(stand.getByText('No data')).toBeVisible()
+  await expect(stand.getByText(/Ring last recorded a night on/)).toBeVisible()
+  // the calendar is only two days old, so the one nudge is the ring…
+  await expect(stand.getByText('Needs you')).toBeVisible()
+  await expect(stand.getByText(/Your ring has recorded nothing for 3 days/)).toBeVisible()
+  // …and its button goes to the connections on the training tab
+  await stand.getByRole('button', { name: 'Check the ring' }).click()
+  await expect(page.getByRole('tab', { name: /^training$/i })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#setup-oura')).toBeInViewport()
 })
 
 test('a readout written before the brief existed falls back to its first two sentences', async ({ page }) => {
@@ -128,7 +195,7 @@ test('a readout written before the brief existed falls back to its first two sen
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1, name: 'Where you stand' })).toBeVisible()
-  await expect(page.locator('.today-summary')).toHaveText('Load is where the plan wants it and recovery has held for three weeks. Keep the next two weeks boring: vert without intensity, and protect the down week.')
+  await expect(page.getByRole('region', { name: 'Where you stand' }).first().getByRole('paragraph').first()).toHaveText('Load is where the plan wants it and recovery has held for three weeks. Keep the next two weeks boring: vert without intensity, and protect the down week.')
   await expect(page.getByText(/written before the short brief existed/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Show the reasoning' })).toHaveCount(0)
   await expect(page.getByText(/No day-by-day week yet/)).toBeVisible()
@@ -138,19 +205,10 @@ test('with no race, today still opens and offers no race plan', async ({ page, r
   await setActiveRace(request, null)
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
+  // the absences below are only meaningful once the (empty) race payload has landed
+  await expect(switcherButton(page)).toContainText(/no race/i)
   await expect(page.getByRole('tablist', { name: 'view' }).getByRole('tab')).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Race plan' })).toHaveCount(0)
   await expect(page.getByText('Next race')).toHaveCount(0)
   expect(trouble.all()).toEqual([])
-})
-
-test('today fits a phone without a horizontal scroll', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1, name: headline })).toBeVisible()
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  expect(overflow, 'the today view must not scroll sideways on a phone').toBeLessThanOrEqual(0)
-  await page.getByRole('region', { name: 'Where you stand' }).getByRole('button', { name: 'See trends' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Trends' })).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
 })

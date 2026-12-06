@@ -25,7 +25,9 @@ const text = (v, max) => {
   if (typeof v !== "string") return null;
   const t = v.replace(/\s+/g, " ").trim();
   if (!t) return null;
-  return t.length > max ? t.slice(0, max - 1).trimEnd() + "…" : t;
+  // by code point, so a cut never lands inside a surrogate pair
+  const cp = [...t];
+  return cp.length > max ? cp.slice(0, max - 1).join("").trimEnd() + "…" : t;
 };
 
 /** A real calendar day, not just the right shape ("2026-02-31" is refused). */
@@ -43,12 +45,20 @@ const amount = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v 
  * Usable means a headline and a summary. Reasons and days are each kept
  * item by item: one bad row costs that row, not the brief.
  *
+ * `today` is the day the brief was written FOR (facts.today, the coach
+ * machine's local date). With it, days before today are dropped BEFORE the
+ * seven-day cap — an agent that prepends yesterday would otherwise push the
+ * last real day off the end — and the day is stamped on the brief as
+ * `for_date`, so the view can tell how old the call is without guessing a
+ * timezone from `generated_at`.
+ *
  * @param {unknown} raw the `brief` key of the agent's JSON
- * @returns {{headline: string, summary: string,
+ * @param {{today?: string}} [opts]
+ * @returns {{for_date: string|null, headline: string, summary: string,
  *   reasons: {title: string, detail: string}[],
  *   week: {date: string, title: string, dist_mi: number|null, elev_ft: number|null, key: boolean, detail: string|null}[]} | null}
  */
-export function normalizeBrief(raw) {
+export function normalizeBrief(raw, { today } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const headline = text(raw.headline, BRIEF_LIMITS.headline);
   const summary = text(raw.summary, BRIEF_LIMITS.summary);
@@ -77,9 +87,27 @@ export function normalizeBrief(raw) {
       detail: text(d.detail, BRIEF_LIMITS.dayDetail),
     });
   }
+  const forDate = isDay(today) ? today : null;
   const week = [...byDate.values()]
+    .filter((d) => forDate == null || d.date >= forDate)
     .sort((a, b) => (a.date < b.date ? -1 : 1))
     .slice(0, BRIEF_LIMITS.days);
 
-  return { headline, summary, reasons, week };
+  return { for_date: forDate, headline, summary, reasons, week };
+}
+
+/**
+ * Put the cleaned brief on the coach.json payload — or make sure there is
+ * none. The payload is built by spreading the agent's whole JSON, so an
+ * unusable `brief` is already ON it and has to be removed, not just skipped.
+ *
+ * @param {Record<string, unknown>} payload mutated in place
+ * @param {unknown} rawBrief the agent's `brief`
+ * @param {string} [today] the day the readout was written for
+ */
+export function attachBrief(payload, rawBrief, today) {
+  const brief = normalizeBrief(rawBrief, { today });
+  if (brief) payload.brief = brief;
+  else delete payload.brief;
+  return payload;
 }

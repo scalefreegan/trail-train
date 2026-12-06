@@ -361,6 +361,7 @@ function coach(anchor) {
     ],
     // the today view's short form — seven days from the anchor, one key day
     brief: {
+      for_date: isoDate(anchor, 0),
       headline: "Easy hour today. The week is on plan.",
       summary: "Load is where the plan wants it and recovery has held for three weeks. The next seven days stay boring, with one long day on Tin Cup Ridge.",
       reasons: [

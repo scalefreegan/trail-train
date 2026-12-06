@@ -114,12 +114,12 @@ export async function setActiveRace(
 /** Load the dashboard and wait until it has actually painted its panels. */
 export async function openDashboard(page: Page): Promise<void> {
   await page.goto('/')
-  // The log is the training tab's last panel and only names itself once
-  // /strava.json has been read, so it standing on screen means the fetch
-  // chain has settled — a far better signal than a fixed sleep or
-  // `networkidle` (the dashboard polls, so networkidle can simply never
-  // arrive).
+  // The log's heading is the training tab's last panel, and its activity
+  // count only reaches a non-zero number once /strava.json has been read and
+  // reduced — a far better signal than a fixed sleep or `networkidle` (the
+  // dashboard polls, so networkidle can simply never arrive).
   await expect(page.getByText(/^the log$/i)).toBeVisible()
+  await expect(page.getByText(/^[1-9]\d* activities$/i)).toBeVisible()
 }
 
 /** The race switcher's trigger — the only `aria-haspopup="menu"` on the page. */

@@ -319,13 +319,22 @@ test.describe('view tablist', () => {
     const fuel = page.getByRole('tab', { name: /^fuel$/i })
     await expect(page.getByRole('tablist', { name: 'view' }).getByRole('tab')).toHaveCount(4)
 
-    // Only the selected tab sits in the page's Tab order — the other two are
+    // Only the selected tab sits in the page's Tab order — the other three are
     // reachable by arrow key, not by Tab, per the roving-tabindex pattern.
     await expect(training).toHaveAttribute('tabindex', '0')
+    await expect(today).toHaveAttribute('tabindex', '-1')
     await expect(race).toHaveAttribute('tabindex', '-1')
     await expect(fuel).toHaveAttribute('tabindex', '-1')
 
+    // one step back from training is today, the new first tab — and back again
     await training.focus()
+    await page.keyboard.press('ArrowLeft')
+    await expect(today).toBeFocused()
+    await expect(today).toHaveAttribute('aria-selected', 'true')
+    await page.keyboard.press('ArrowRight')
+    await expect(training).toBeFocused()
+    await expect(training).toHaveAttribute('aria-selected', 'true')
+
     await page.keyboard.press('ArrowRight')
     await expect(race).toBeFocused()
     await expect(race).toHaveAttribute('aria-selected', 'true')
