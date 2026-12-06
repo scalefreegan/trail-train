@@ -1,4 +1,4 @@
-// Persistent agentic state for Trail Almanac.
+// Persistent agentic state for Trail Train.
 //
 // One JSON file at web/public/state.json holds what is true about the ATHLETE
 // and survives across syncs, server restarts and races:

@@ -39,6 +39,8 @@ import type { VisualInput } from "./themes/visual";
 import type { ActiveRaceResponse, RaceKind } from "./race/types";
 import { isTuneUp } from "./race/features";
 import { TodayView } from "./today/TodayView";
+import { codeChip, codeBlock, olStyle, linkLamp } from "./setup/styles";
+import { GoogleSetupSteps, OuraSetupSteps } from "./setup/steps";
 import { loadStanding, localDay, recoveryStanding } from "./today/standing";
 
 /* ================================================================== */
@@ -122,7 +124,7 @@ function UnitsToggle() {
 
 function BarStat({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return (
-    <div style={{ padding: "0 18px", borderLeft: "1px solid var(--edge)", display: "flex", flexDirection: "column", gap: 1, justifyContent: "center" }}>
+    <div style={{ padding: "0 18px", borderLeft: "1px solid var(--edge)", display: "flex", flexDirection: "column", gap: 1, justifyContent: "center", whiteSpace: "nowrap", flexShrink: 0 }}>
       <span className="eyebrow" style={{ fontSize: 8, letterSpacing: "0.24em" }}>{label}</span>
       <span className="numerals" style={{ fontSize: 14, fontWeight: 600, color: accent ? "var(--lamp)" : "var(--mist)" }}>{value}</span>
     </div>
@@ -1386,12 +1388,12 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
     }}>
       <div className="command-bar" style={{ maxWidth: 1680, margin: "0 auto" }}>
         {/* wordmark */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginRight: 4 }}>
-          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginRight: 4, flexShrink: 0 }}>
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden style={{ flexShrink: 0 }}>
             <path d="M1 14 L6 5 L9 10 L12 3 L17 14 Z" fill="none" stroke="var(--lamp)" strokeWidth="1.4" strokeLinejoin="round" />
             <circle cx="12" cy="3" r="1.6" fill="var(--lamp)" />
           </svg>
-          <span className="display" style={{ fontSize: 17, letterSpacing: "-0.02em" }}>
+          <span className="display" style={{ fontSize: 17, letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>
             Trail Train
           </span>
           <RaceSwitcher />
@@ -1423,7 +1425,7 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
             omitting aria-controls on a tab when there is nothing for it to
             point at; that is the choice made here, rather than rendering all
             three panels (hidden) just to give every tab a target. */}
-        <div role="tablist" aria-label="view" style={{ display: "flex", gap: 6 }}>
+        <div role="tablist" aria-label="view" style={{ display: "flex", gap: 6, flexShrink: 0 }}>
           {views.map((v, i) => (
             <button
               key={v}
@@ -1473,7 +1475,7 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
         {/* sync cluster */}
         <div className="command-bar-sync" style={{ display: "flex", alignItems: "center", gap: 12, marginLeft: "auto" }}>
           <span
-            className="eyebrow"
+            className="eyebrow sync-status"
             title={lastLog}
             style={{
               color: syncing ? "var(--lamp)" : "var(--mist-mute)",
@@ -3564,7 +3566,7 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     const el = document.getElementById(copy.target);
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
-    el.dispatchEvent(new CustomEvent("almanac:open"));
+    el.dispatchEvent(new CustomEvent("trailtrain:open"));
   };
   return (
     <div style={{
@@ -3577,32 +3579,6 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     </div>
   );
 }
-
-const codeChip: React.CSSProperties = {
-  background: "var(--night-deep)",
-  border: "1px solid var(--edge)",
-  padding: "1px 6px",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-};
-const codeBlock: React.CSSProperties = {
-  background: "var(--night-deep)",
-  padding: 10,
-  border: "1px solid var(--edge)",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11.5,
-  marginTop: 6,
-  overflow: "auto",
-  color: "var(--mist-dim)",
-};
-const olStyle: React.CSSProperties = {
-  fontSize: 13,
-  lineHeight: 1.7,
-  color: "var(--mist-dim)",
-  paddingLeft: 20,
-  margin: 0,
-};
-const linkLamp: React.CSSProperties = { color: "var(--lamp)", textDecoration: "underline" };
 
 function SetupDrawer() {
   const strava = useStrava();
@@ -3620,11 +3596,11 @@ function SetupDrawer() {
     const gel = googleRef.current;
     const onOpenOura = () => setOpen("oura");
     const onOpenGoogle = () => setOpen("google");
-    oel?.addEventListener("almanac:open", onOpenOura as EventListener);
-    gel?.addEventListener("almanac:open", onOpenGoogle as EventListener);
+    oel?.addEventListener("trailtrain:open", onOpenOura as EventListener);
+    gel?.addEventListener("trailtrain:open", onOpenGoogle as EventListener);
     return () => {
-      oel?.removeEventListener("almanac:open", onOpenOura as EventListener);
-      gel?.removeEventListener("almanac:open", onOpenGoogle as EventListener);
+      oel?.removeEventListener("trailtrain:open", onOpenOura as EventListener);
+      gel?.removeEventListener("trailtrain:open", onOpenGoogle as EventListener);
     };
   }, []);
 
@@ -3652,59 +3628,13 @@ function SetupDrawer() {
       key: "oura",
       title: "Oura ring",
       connected: ouraOk,
-      render: () => (
-        <ol style={olStyle}>
-          <li>
-            Register an app:{" "}
-            <a href="https://cloud.ouraring.com/oauth/applications" target="_blank" rel="noopener noreferrer" style={linkLamp}>cloud.ouraring.com/oauth/applications ↗</a>
-            <div style={{ marginTop: 6, color: "var(--mist-mute)", fontSize: 12 }}>
-              redirect URI: <code style={codeChip}>http://localhost:5174/oura-callback</code><br />
-              scopes: <code style={codeChip}>daily heartrate tag personal</code>
-            </div>
-          </li>
-          <li>
-            Save credentials to <code style={codeChip}>~/.config/oura/config.json</code>:
-            <pre style={codeBlock}>{`{
-  "clientId": "...",
-  "clientSecret": "...",
-  "redirectUri": "http://localhost:5174/oura-callback"
-}`}</pre>
-          </li>
-          <li>Authorize once (opens browser):<pre style={codeBlock}>npm run auth:oura</pre></li>
-          <li>Pull data anytime:<pre style={codeBlock}>npm run sync:oura</pre></li>
-        </ol>
-      ),
+      render: () => <OuraSetupSteps />,
     },
     {
       key: "google",
       title: "Google Calendar",
       connected: googleOk,
-      render: () => (
-        <ol style={olStyle}>
-          <li>
-            Enable the Calendar API for your GCP project:{" "}
-            <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener noreferrer" style={linkLamp}>calendar-json.googleapis.com ↗</a>
-          </li>
-          <li>Configure the OAuth consent screen (External, testing mode is fine) and add your own email under "Test users".</li>
-          <li>
-            Create an OAuth 2.0 Client ID (Web application):
-            <div style={{ marginTop: 6, color: "var(--mist-mute)", fontSize: 12 }}>
-              redirect URI: <code style={codeChip}>http://localhost:5174/google-callback</code><br />
-              scopes: <code style={codeChip}>calendar.readonly</code>
-            </div>
-          </li>
-          <li>
-            Save the client credentials to <code style={codeChip}>~/.config/google/config.json</code>:
-            <pre style={codeBlock}>{`{ "clientId": "...", "clientSecret": "...",
-  "redirectUri": "http://localhost:5174/google-callback" }`}</pre>
-            <div style={{ marginTop: 6, color: "var(--mist-mute)", fontSize: 12 }}>
-              (or export <code style={codeChip}>GOOGLE_CAL_API_CLIENT_ID</code> / <code style={codeChip}>GOOGLE_CAL_API_CLIENT_SECRET</code> as env vars)
-            </div>
-          </li>
-          <li>Authorize once (opens browser, writes tokens to <code style={codeChip}>~/.config/google/tokens.json</code>):<pre style={codeBlock}>npm run auth:google</pre></li>
-          <li>Pull events anytime:<pre style={codeBlock}>npm run sync:google</pre></li>
-        </ol>
-      ),
+      render: () => <GoogleSetupSteps />,
     },
     {
       key: "coach",
@@ -3881,7 +3811,7 @@ function AppBody() {
     const tryOpen = () => {
       const el = document.getElementById(`setup-${kind}`);
       if (el) {
-        el.dispatchEvent(new CustomEvent("almanac:open"));
+        el.dispatchEvent(new CustomEvent("trailtrain:open"));
         // Not a smooth scroll: the training tab's panels are still mounting
         // above the drawer, and an animated scroll aims at where the drawer
         // WAS when it started. Jump, then jump again once the page above has
@@ -3963,7 +3893,6 @@ function AppBody() {
                   onTrends={() => goTo("trends")}
                   onCoach={openCoach}
                   onView={goTo}
-                  onSetup={openSetup}
                 />
               ) : activeView === "trends" ? (
                 <div key={`trends-${key}`}><TrendsView onBack={() => goTo("today")} onSetup={openSetup} /></div>

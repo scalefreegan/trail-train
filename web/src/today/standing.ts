@@ -201,41 +201,68 @@ export function recoveryStanding(days: Night[], connected: boolean, today: strin
   };
 }
 
-export type NeedsYou = { kind: "calendar" | "ring"; text: string; action: string };
-
 /** A calendar snapshot older than this has stopped describing the week. */
 export const CALENDAR_STALE_DAYS = 3;
 
 /**
- * The ONE thing the athlete has to do themselves, or null. One, not a list:
- * the calendar outranks the ring because the coach schedules sessions around
- * it, and a wrong schedule is worse than a missing recovery read.
+ * One connection that wants the athlete's hands.
+ *  - "warn": it WAS connected and has gone quiet — the coach is now working
+ *    from old data, and the fix is to sign in again ("reconnect").
+ *  - "info": it was never connected — nothing is wrong, the coach just works
+ *    without it, and the fix is the first-time setup ("connect").
  */
-export function needsYou(input: {
+export type ConnectionNotice = {
+  kind: "calendar" | "ring";
+  level: "warn" | "info";
+  mode: "connect" | "reconnect";
+  text: string;
+};
+
+/**
+ * The connections the athlete has to tend themselves: the calendar first
+ * (the coach schedules sessions around it, and a wrong schedule is worse
+ * than a missing recovery read), then the ring. Empty when both are live.
+ */
+export function connectionNotices(input: {
   calendarConnected: boolean; calendarFetchedAt: string | null;
   recovery: RecoveryStanding; now: Date;
-}): NeedsYou | null {
+}): ConnectionNotice[] {
   const { calendarConnected, calendarFetchedAt, recovery, now } = input;
-  if (calendarConnected && calendarFetchedAt) {
+  const out: ConnectionNotice[] = [];
+  if (!calendarConnected) {
+    out.push({
+      kind: "calendar", level: "info", mode: "connect",
+      text: "No calendar is connected, so the coach plans without knowing your schedule.",
+    });
+  } else {
     // calendar days, like every other "N days" on this view
-    const t = new Date(calendarFetchedAt);
-    const days = Number.isNaN(t.getTime()) ? null : dayDiff(localDay(t), localDay(now));
-    if (days != null && days >= CALENDAR_STALE_DAYS) {
-      return {
-        kind: "calendar",
+    const t = calendarFetchedAt ? new Date(calendarFetchedAt) : null;
+    const days = !t || Number.isNaN(t.getTime()) ? null : dayDiff(localDay(t), localDay(now));
+    if (days == null) {
+      // a snapshot that cannot say when it was taken cannot be trusted as current
+      out.push({
+        kind: "calendar", level: "warn", mode: "reconnect",
+        text: "Your calendar has no sync date, so the coach cannot tell whether your schedule is current.",
+      });
+    } else if (days >= CALENDAR_STALE_DAYS) {
+      out.push({
+        kind: "calendar", level: "warn", mode: "reconnect",
         text: `Your calendar is ${days} days out of date, so the coach is guessing at your schedule.`,
-        action: "Reconnect calendar",
-      };
+      });
     }
   }
-  if (recovery.state === "stale") {
-    return {
-      kind: "ring",
+  if (recovery.state === "disconnected") {
+    out.push({
+      kind: "ring", level: "info", mode: "connect",
+      text: "No ring is connected, so the coach has no recovery read.",
+    });
+  } else if (recovery.state === "stale") {
+    out.push({
+      kind: "ring", level: "warn", mode: "reconnect",
       text: recovery.daysAgo != null
         ? `Your ring has recorded nothing for ${recovery.daysAgo} days, so the coach has no recovery read.`
         : "Your ring is connected but has recorded no nights, so the coach has no recovery read.",
-      action: "Check the ring",
-    };
+    });
   }
-  return null;
+  return out;
 }

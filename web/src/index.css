@@ -241,6 +241,13 @@ a { color: inherit; }
 .today-link:hover { color: var(--mist); }
 .today-card { background: var(--panel); border: 1px solid var(--edge); padding: 18px; min-width: 0; }
 .today-cols { display: flex; flex-wrap: wrap; gap: 40px; }
+.today-steps { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--edge); min-width: 0; }
+.today-steps p { font-size: 13px; line-height: 1.6; color: var(--mist-dim); margin: 10px 0; }
+.today-steps p:first-child { margin-top: 0; }
+.today-steps pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.today-steps li { overflow-wrap: anywhere; }
+.today-steps summary { cursor: pointer; font-size: 13px; color: var(--lamp); margin: 10px 0 8px; }
+.today-steps summary:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
 .today-week { flex: 999 1 460px; min-width: 0; }
 .today-side { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .today-row {
@@ -366,7 +373,12 @@ a { color: inherit; }
   padding: 0 28px;
   height: 52px;
 }
-.command-bar-sync { flex-shrink: 0; }
+/* During a sync the cluster grows by a status line and five step marks.
+   That line is the ONE thing allowed to give way (it ellipsizes, down to
+   nothing); the wordmark, tabs, stats and buttons keep their width. */
+.command-bar-sync { flex: 0 1 auto; min-width: 0; }
+.command-bar-sync > * { flex-shrink: 0; }
+.command-bar-sync > .sync-status { flex: 0 1 auto; min-width: 0; }
 
 @media (max-width: 1200px) {
   .command-bar {

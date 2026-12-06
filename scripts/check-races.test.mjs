@@ -207,7 +207,8 @@ test("each expectation fails on its own when the draft drifts", () => {
     failing(softieFixture({ links: { results: "https://ultrasignup.com/results_event.aspx" } })),
     ["results on OpenSplitTime"]
   );
-  assert.deepEqual(failing(softieFixture({ status: "active" })), ["status is a draft"]);
+  assert.deepEqual(failing(softieFixture({ status: "active" })), []);
+  assert.deepEqual(failing(softieFixture({ status: "archived" })), ["status is draft or active"]);
 });
 
 test("a draft with nothing flagged for review fails the transcription check", () => {
@@ -221,6 +222,11 @@ test("a draft with nothing flagged for review fails the transcription check", ()
   assert.deepEqual(failing(softieFixture({ review_notes: "", unresolved_acknowledged: false })), []);
   assert.deepEqual(failing(softieFixture({ unresolved: [], review_notes: "" })), []);
   assert.deepEqual(failing(softieFixture({ unresolved: [], unresolved_acknowledged: false })), []);
+  // race.json records the acknowledged keys as a list
+  assert.deepEqual(
+    failing(softieFixture({ unresolved: [], unresolved_acknowledged: ["links.tracking"], review_notes: "" })),
+    []
+  );
 });
 
 test("a filled-in date is not a regression", () => {

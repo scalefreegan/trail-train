@@ -94,10 +94,13 @@ function authFlow({ clientId, clientSecret, redirectUri }) {
         });
         res.writeHead(200, { "content-type": "text/html" });
         res.end(`<!doctype html><meta charset="utf-8"><title>google calendar connected</title>
-          <style>body{font:16px/1.5 system-ui;background:#ece3d0;color:#1a1410;padding:48px;max-width:560px;margin:auto}
-          h1{font-family:Georgia,serif;font-style:italic;font-weight:300} code{background:#e3d8bf;padding:2px 6px}</style>
-          <h1>✓ Trail Almanac is hooked into your Google Calendar.</h1>
-          <p>Close this tab and return to your terminal. Run <code>npm run sync:google</code> to pull events.</p>`);
+          <style>body{font:16px/1.55 system-ui,sans-serif;background:#0c110e;color:#e9efe6;padding:64px 32px;max-width:520px;margin:auto}
+          .tag{font:11px ui-monospace,monospace;letter-spacing:.18em;text-transform:uppercase;color:#ffb454}
+          h1{font:600 26px/1.2 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.01em;margin:10px 0 14px}
+          p{color:#a7b5a5;margin:0 0 8px} code{font:13px ui-monospace,monospace;background:#16201a;border:1px solid #232f27;color:#e9efe6;padding:2px 6px}</style>
+          <div class="tag">Trail Train · connected</div>
+          <h1>Google Calendar is connected.</h1>
+          <p>You can close this tab. Press resync in Trail Train, or run <code>npm run sync:google</code>, to pull your events.</p>`);
         server.close();
         server.closeAllConnections?.(); // don't let a keep-alive socket hold the process open
         resolve();

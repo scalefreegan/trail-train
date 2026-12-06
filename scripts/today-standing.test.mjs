@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   localDay, dayDiff, isDay, readBrief, upcomingDays, briefAgeDays, leadSentences,
-  loadStanding, recoveryStanding, needsYou, RECOVERY_FRESH_DAYS, CALENDAR_STALE_DAYS,
+  loadStanding, recoveryStanding, connectionNotices, RECOVERY_FRESH_DAYS, CALENDAR_STALE_DAYS,
 } from "../web/src/today/standing.ts";
 import { normalizeBrief } from "./coach-brief.mjs";
 
@@ -142,21 +142,41 @@ test("recoveryStanding refuses to call an old night last night", () => {
   assert.deepEqual(recoveryStanding([night("yesterday")], true, "2026-12-06"), { state: "stale", lastDay: null, daysAgo: null });
 });
 
-test("needsYou returns one item, calendar before ring", () => {
+test("connectionNotices: a warning for a connection gone quiet, an info for one never made, calendar first", () => {
   const now = new Date("2026-12-06T16:00:00Z");
   const stale = { state: "stale", lastDay: "2026-09-25", daysAgo: 72 };
   const fresh = { state: "fresh", lastDay: "2026-12-06", daysAgo: 0, readiness: 70, hrv: 40, sleepS: 28000 };
   const old = "2026-09-09T16:00:00Z";
-  assert.equal(needsYou({ calendarConnected: true, calendarFetchedAt: old, recovery: stale, now }).kind, "calendar");
-  assert.match(needsYou({ calendarConnected: true, calendarFetchedAt: old, recovery: fresh, now }).text, /88 days out of date/);
-  assert.equal(needsYou({ calendarConnected: true, calendarFetchedAt: "2026-12-05T16:00:00Z", recovery: stale, now }).kind, "ring");
+  const shape = (n) => n.map((x) => `${x.kind}:${x.level}:${x.mode}`);
+  const on = (calendarFetchedAt, recovery, at = now) =>
+    connectionNotices({ calendarConnected: true, calendarFetchedAt, recovery, now: at });
+
+  // both gone quiet: two warnings, calendar first
+  assert.deepEqual(shape(on(old, stale)), ["calendar:warn:reconnect", "ring:warn:reconnect"]);
+  assert.match(on(old, fresh)[0].text, /88 days out of date/);
+  assert.match(on(old, stale)[1].text, /nothing for 72 days/);
+  assert.deepEqual(shape(on("2026-12-05T16:00:00Z", stale)), ["ring:warn:reconnect"]);
+  // the calendar goes stale on its third calendar day
   assert.equal(CALENDAR_STALE_DAYS, 3);
-  assert.equal(needsYou({ calendarConnected: true, calendarFetchedAt: "2026-12-03T16:00:00Z", recovery: fresh, now }).kind, "calendar");
-  assert.equal(needsYou({ calendarConnected: true, calendarFetchedAt: "2026-12-04T16:00:00Z", recovery: fresh, now }), null);
-  // a calendar that was never connected is the setup drawer's business, not a nag
-  assert.equal(needsYou({ calendarConnected: false, calendarFetchedAt: null, recovery: fresh, now }), null);
-  assert.equal(needsYou({ calendarConnected: false, calendarFetchedAt: null, recovery: { state: "disconnected" }, now }), null);
+  assert.deepEqual(shape(on("2026-12-03T16:00:00Z", fresh)), ["calendar:warn:reconnect"]);
+  assert.deepEqual(on("2026-12-04T16:00:00Z", fresh), []);
   // counted in calendar days: late Monday to early Thursday is three days, not two-and-a-bit
-  const thu = new Date(2026, 11, 10, 7, 0);
-  assert.equal(needsYou({ calendarConnected: true, calendarFetchedAt: new Date(2026, 11, 7, 23, 0).toISOString(), recovery: fresh, now: thu }).kind, "calendar");
+  assert.deepEqual(
+    shape(on(new Date(2026, 11, 7, 23, 0).toISOString(), fresh, new Date(2026, 11, 10, 7, 0))),
+    ["calendar:warn:reconnect"]
+  );
+  // a snapshot with no usable sync date is a warning, not silence
+  assert.match(on(null, fresh)[0].text, /no sync date/);
+  assert.deepEqual(shape(on("not a date", fresh)), ["calendar:warn:reconnect"]);
+  // never connected: an info with the first-time steps, not a warning
+  assert.deepEqual(
+    shape(connectionNotices({ calendarConnected: false, calendarFetchedAt: null, recovery: fresh, now })),
+    ["calendar:info:connect"]
+  );
+  assert.deepEqual(
+    shape(connectionNotices({ calendarConnected: false, calendarFetchedAt: null, recovery: { state: "disconnected" }, now })),
+    ["calendar:info:connect", "ring:info:connect"]
+  );
+  // a ring connected but with no nights at all is still a warning, worded without a count
+  assert.match(on("2026-12-06T10:00:00Z", { state: "stale", lastDay: null, daysAgo: null })[0].text, /recorded no nights/);
 });
