@@ -1167,7 +1167,13 @@ function settingsApi(): Plugin {
           || ids.some((id) => typeof id !== 'string' || !id.trim() || id.length > 300)) {
           return { error: 'calendar.calendar_ids: 1–100 non-empty calendar ids required — keep at least one calendar on' }
         }
-        calendar.calendar_ids = [...new Set((ids as string[]).map((id) => id.trim()))]
+        let next = [...new Set((ids as string[]).map((id) => id.trim()))]
+        // "primary" and the account's own id are the same calendar — keep
+        // the alias alone, or the sync reads it twice and the dialog shows
+        // one row standing for two ids
+        const ownId = readAccountCalendars()?.find((cal) => cal.primary)?.id
+        if (ownId && next.includes('primary')) next = next.filter((id) => id !== ownId)
+        calendar.calendar_ids = next
       }
     }
     // physiology: the athlete's own numbers (tt-yib.9). A partial block is

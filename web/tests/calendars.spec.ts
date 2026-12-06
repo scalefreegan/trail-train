@@ -78,3 +78,32 @@ test('a save that never touched the switches leaves the list alone; an empty lis
   await expect(group.getByRole('checkbox')).toHaveCount(4)
   await expect(group.getByRole('checkbox', { name: /fixture-shared-calendar/ })).toBeChecked()
 })
+
+test('"primary" and the account\'s own id are one calendar: stored once, one row, and it is the last one on', async ({ page, request }) => {
+  const calendar = { childcare_markers: [], calendar_keywords: {} }
+  const both = await request.put('/api/settings', { data: { calendar: { ...calendar, calendar_ids: ['primary', 'fixture-own-calendar', 'primary'] } } })
+  expect(both.status()).toBe(200)
+  expect(await readIds()).toEqual(['primary'])
+
+  // a hand-edited file can still hold both — the dialog reads them as one
+  const profile = JSON.parse(await fs.readFile(profilePath(), 'utf8'))
+  profile.calendar_ids = ['primary', 'fixture-own-calendar']
+  await fs.writeFile(profilePath(), JSON.stringify(profile, null, 2))
+
+  await page.goto('/')
+  await page.getByRole('button', { name: /settings/i }).click()
+  const dialog = page.getByRole('dialog', { name: 'coach settings' })
+  const group = dialog.getByRole('group', { name: 'calendars the coach reads' })
+  await expect(group.getByRole('checkbox')).toHaveCount(3)
+  await expect(group.getByRole('checkbox', { name: /My calendar/ })).toBeChecked()
+  await expect(group.getByRole('checkbox', { name: /My calendar/ })).toBeDisabled()
+  await expect(group.getByText('at least one stays on')).toBeVisible()
+
+  // switching one on and back off is not a change: the save sends no list
+  await group.getByRole('checkbox', { name: 'Work' }).check()
+  await group.getByRole('checkbox', { name: 'Work' }).uncheck()
+  const put = page.waitForRequest((r) => r.url().includes('/api/settings') && r.method() === 'PUT')
+  await dialog.getByRole('button', { name: 'save', exact: true }).click()
+  expect((await put).postDataJSON().calendar).not.toHaveProperty('calendar_ids')
+  expect(await readIds()).toEqual(['primary', 'fixture-own-calendar'])
+})

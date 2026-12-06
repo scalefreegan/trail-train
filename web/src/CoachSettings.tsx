@@ -102,6 +102,17 @@ type AccountCalendar = { id: string; name: string; primary: boolean };
 const calendarIsOn = (cal: AccountCalendar, ids: string[]) =>
   ids.includes(cal.id) || (cal.primary && ids.includes("primary"));
 
+const sameIds = (a: string[], b: string[]) =>
+  a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+/** One id per calendar: no repeats, and not both "primary" and the account's
+    own id — a hand-edited profile.json can hold either. */
+const normalizeCalendarIds = (ids: string[], available: AccountCalendar[] | null) => {
+  const ownId = available?.find((c) => c.primary)?.id;
+  const unique = [...new Set(ids)];
+  return ownId && unique.includes("primary") ? unique.filter((id) => id !== ownId) : unique;
+};
+
 type FormState = {
   training_philosophy: string;
   weekly_rest_day: string;
@@ -238,7 +249,9 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [accountCalendars, setAccountCalendars] = useState<AccountCalendar[] | null>(null);
-  const calendarIdsDirtyRef = useRef(false);
+  // the list as the dialog opened on it — calendar_ids is sent only when the
+  // switches end up somewhere else
+  const loadedCalendarIdsRef = useRef<string[]>([]);
   const [goalsError, setGoalsError] = useState<string | null>(null);
   const [physiologyNote, setPhysiologyNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -289,9 +302,11 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
       .then((d) => {
         const p = d.preferences ?? {};
         setToday(d.today);
+        const loadedCalendarIds = normalizeCalendarIds(
+          d.calendar?.calendar_ids ?? ["primary"], d.calendar?.available ?? null);
         setCalendarError(d.calendar_error ?? null);
         setAccountCalendars(d.calendar?.available ?? null);
-        calendarIdsDirtyRef.current = false;
+        loadedCalendarIdsRef.current = loadedCalendarIds;
         setGoalsError(d.goals_error ?? null);
         physiologyDirtyRef.current = new Set();
         // the server already fell back to defaults; the dialog shows them as
@@ -317,7 +332,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
           temporary: p.context?.temporary ?? [],
           childcare_markers: d.calendar?.childcare_markers ?? [],
           calendar_keywords: d.calendar?.calendar_keywords ?? {},
-          calendar_ids: d.calendar?.calendar_ids ?? ["primary"],
+          calendar_ids: loadedCalendarIds,
           physiology: {
             body_kg: d.physiology?.body_kg ?? "",
             long_run_ref_mi: d.physiology?.long_run_ref_mi ?? "",
@@ -356,6 +371,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
         ? { id, name: "your own calendar", primary: true }
         : { id, name: id, primary: false, unlisted: !!accountCalendars }),
   ] : [];
+  const onCount = form ? calendarRows.filter((c) => calendarIsOn(c, form.calendar_ids)).length : 0;
   const toggleCalendar = (cal: AccountCalendar) => {
     if (!form) return;
     const mine = (id: string) => id === cal.id || (cal.primary && id === "primary");
@@ -364,7 +380,6 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
       // the account's own calendar keeps the "primary" alias the sync defaults to
       : [...form.calendar_ids, cal.primary ? "primary" : cal.id];
     if (next.length === 0) return;
-    calendarIdsDirtyRef.current = true;
     patch({ calendar_ids: next });
   };
 
@@ -434,7 +449,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
               calendar_keywords: form.calendar_keywords,
               // only when a switch was actually flipped — otherwise
               // profile.json's list is left exactly as it was
-              ...(calendarIdsDirtyRef.current ? { calendar_ids: form.calendar_ids } : {}),
+              ...(sameIds(form.calendar_ids, loadedCalendarIdsRef.current) ? {} : { calendar_ids: form.calendar_ids }),
             },
             // Sparse: only a field the athlete actually edited this session
             // (physiologyDirtyRef) — the server merges by key (PUT
@@ -734,15 +749,15 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
           <div role="group" aria-label="calendars the coach reads" style={{ display: "grid", gap: 6, marginTop: 10 }}>
             {calendarRows.map((cal) => {
               const on = calendarIsOn(cal, form.calendar_ids);
-              const last = on && form.calendar_ids.length === 1;
+              const last = on && onCount === 1;
               return (
-                <label key={cal.id} className="cal-toggle"
-                  title={last ? "at least one calendar stays on" : cal.id}>
+                <label key={cal.id} className="cal-toggle" title={cal.id}>
                   <input type="checkbox" checked={on} disabled={!!calendarError || last}
                     onChange={() => toggleCalendar(cal)} />
                   <span className="cal-toggle-name">{cal.name}</span>
                   {cal.primary && <span className="cal-toggle-tag">yours</span>}
                   {cal.unlisted && <span className="cal-toggle-tag">not in your account's list</span>}
+                  {last && <span className="cal-toggle-tag">at least one stays on</span>}
                 </label>
               );
             })}

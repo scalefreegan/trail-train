@@ -195,6 +195,9 @@ async function fetchCalendarList(token) {
   do {
     const url = new URL(`${API}/users/me/calendarList`);
     url.searchParams.set("maxResults", "250");
+    // calendars unticked in Google Calendar's own sidebar are still the
+    // athlete's to switch on here
+    url.searchParams.set("showHidden", "true");
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     if (!r.ok) throw new Error(`calendar list fetch failed: ${r.status} ${(await r.text()).slice(0, 240)}`);
@@ -295,13 +298,22 @@ async function main() {
   console.log(`• fetching ${calIds.length} calendar(s) ${timeMin.slice(0,10)} → ${timeMax.slice(0,10)}…`);
 
   // The list is only for the settings switches — failing to read it must not
-  // cost the events. Left out of the payload, the dialog says to resync.
+  // cost the events, and one bad fetch must not wipe the list the last good
+  // sync wrote: carry that forward. With neither, it is left out of the
+  // payload and the dialog says to resync.
   let calendars = null;
   try {
     calendars = await fetchCalendarList(token);
     console.log(`  ✓ account has ${calendars.length} calendar(s)`);
   } catch (e) {
     console.warn(`  ✗ ${e.message}`);
+    try {
+      const prev = JSON.parse(await fs.readFile(OUT_PATH, "utf8")).calendars;
+      if (Array.isArray(prev)) {
+        calendars = prev;
+        console.warn(`    keeping the ${prev.length} calendar(s) listed by the last sync`);
+      }
+    } catch {}
   }
 
   const raw = [];
