@@ -111,7 +111,9 @@ export function briefAgeDays(forDate: string | null, generatedAt: string | undef
 }
 
 /** Abbreviations whose full stop does not end a sentence. */
-const NOT_A_STOP = /(?:\b(?:vs|approx|ca|cf|Dr|Mr|Mrs|Ms)|\be\.g|\bi\.e)\.$/i;
+/* Case-sensitive and short on purpose: with an `i` flag "Ms" also matched
+   "41 ms." — a unit that really does end the sentence. */
+const NOT_A_STOP = /(?:\b(?:vs|approx|cf|Dr)|\be\.g|\bi\.e)\.$/;
 
 /**
  * The first `n` sentences of the long summary — what the today view shows

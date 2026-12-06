@@ -3886,8 +3886,13 @@ function AppBody() {
         // above the drawer, and an animated scroll aims at where the drawer
         // WAS when it started. Jump, then jump again once the page above has
         // had a moment to reach its height.
+        // (Only if the page is still where the first jump left it — an
+        // athlete who has already scrolled is not pulled back.)
         el.scrollIntoView({ block: "start" });
-        setTimeout(() => document.getElementById(`setup-${kind}`)?.scrollIntoView({ block: "start" }), 250);
+        const landed = window.scrollY;
+        setTimeout(() => {
+          if (window.scrollY === landed) document.getElementById(`setup-${kind}`)?.scrollIntoView({ block: "start" });
+        }, 250);
       } else if (performance.now() - started < 1000) requestAnimationFrame(tryOpen);
     };
     requestAnimationFrame(tryOpen);

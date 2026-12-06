@@ -86,6 +86,8 @@ test("leadSentences splits on sentences, not on numbers or abbreviations", () =>
   assert.equal(leadSentences("Ask Dr. Smith. Then rest. More."), "Ask Dr. Smith. Then rest.");
   // an abbreviation-shaped word that really does end the sentence still ends it
   assert.equal(leadSentences("Heart rate hit its max. Then it settled. More."), "Heart rate hit its max. Then it settled.");
+  // a unit is not an abbreviation: "ms." ends its sentence
+  assert.equal(leadSentences("HRV fell to 41 ms. Sleep was short. Rest today."), "HRV fell to 41 ms. Sleep was short.");
   // no sentence break at all: capped, not the whole readout
   const run = "word ".repeat(200).trim();
   const lead = leadSentences(run);
