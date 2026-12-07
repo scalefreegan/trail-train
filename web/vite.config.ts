@@ -986,20 +986,33 @@ function chatApi(): Plugin {
 // no ring, no coach turn. The settings dialog calls it after a save that
 // changed which calendars are read or how events are classified, so the
 // change shows in seconds instead of waiting for the next full resync.
-// Answers JSON: { ok: true } | { ok: true, skipped } | { ok: false, error }.
+// Answers JSON: { ok: true, warnings? } | { ok: true, skipped } |
+// { ok: false, error }. `warnings` names calendars that could not be read
+// while the rest synced.
 function calendarSyncApi(): Plugin {
   const projectRoot = PROJECT_ROOT
-  let running: Promise<{ ok: boolean; error?: string }> | null = null
-  const run = () => new Promise<{ ok: boolean; error?: string }>((resolve) => {
+  type SyncResult = { ok: boolean; error?: string; warnings?: string[] }
+  // one line, short: Google's error bodies are multi-line JSON
+  const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 240)
+  let queue: Promise<unknown> = Promise.resolve()
+  const run = () => new Promise<SyncResult>((resolve) => {
     const proc = spawn('node', [path.join(projectRoot, 'scripts/sync-google-cal.mjs')], { cwd: projectRoot })
     let err = ''
-    const timer = setTimeout(() => { proc.kill(); resolve({ ok: false, error: 'the calendar sync took longer than 60 s' }) }, 60_000)
+    let timedOut = false
+    // resolve only once the process is really gone, so the next run never
+    // overlaps a straggler
+    const timer = setTimeout(() => { timedOut = true; proc.kill('SIGKILL') }, 60_000)
     proc.stdout.resume()
     proc.stderr.on('data', (d) => { err += d.toString() })
     proc.on('close', (code) => {
       clearTimeout(timer)
-      const lastLine = err.trim().split('\n').pop() || `exit ${code}`
-      resolve(code === 0 ? { ok: true } : { ok: false, error: lastLine })
+      if (timedOut) { resolve({ ok: false, error: 'the calendar sync took longer than 60 s' }); return }
+      // the script warns "✗ <calendar>: <why>" for each one it could not read
+      const lines = err.split('\n').map((l) => l.trim()).filter(Boolean)
+      const warnings = lines.filter((l) => l.startsWith('✗')).map((l) => oneLine(l.slice(1)))
+      if (code === 0) { resolve(warnings.length ? { ok: true, warnings } : { ok: true }); return }
+      const fatal = lines.filter((l) => !l.startsWith('✗')).join(' ')
+      resolve({ ok: false, error: oneLine(fatal) || `exit ${code}` })
     })
     proc.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: e.message }) })
   })
@@ -1023,9 +1036,12 @@ function calendarSyncApi(): Plugin {
         if ((process.env.TRAIL_FAKE_SYNC || '').trim() === '1') {
           json({ ok: true, fake: true }); return
         }
-        // two saves close together share one run rather than racing two
-        running ??= run().finally(() => { running = null })
-        json(await running)
+        // One at a time, each call its own run: a sync already in flight read
+        // profile.json BEFORE this caller's save, so joining it would report
+        // success for a selection it never fetched.
+        const mine = queue.then(run)
+        queue = mine
+        json(await mine)
       })
     },
   }

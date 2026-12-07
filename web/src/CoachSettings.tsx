@@ -513,12 +513,24 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
       if (calendarSyncOwedRef.current) {
         setSyncingCalendar(true);
         const sync = await fetch("/api/calendar-sync", { method: "POST" })
-          .then((r) => r.json() as Promise<{ ok: boolean; error?: string }>)
-          .catch((e) => ({ ok: false, error: (e as Error).message }));
+          .then(async (r): Promise<{ ok: boolean; error?: string; warnings?: string[] }> => {
+            if (r.status === 404) return { ok: false, error: "the app needs a restart to pick up the calendar sync" };
+            if (!r.ok) return { ok: false, error: `the sync answered ${r.status}` };
+            return r.json();
+          })
+          .catch((e) => ({ ok: false, error: (e as Error).message, warnings: undefined }));
         if (!sync.ok) {
-          throw new Error(`saved, but the calendar did not sync: ${sync.error ?? "unknown error"} — save again to retry, or it the calendar re-syncs when you save`);
+          // still owed: leaving now asks first, and saving again retries
+          setDirty(true);
+          throw new Error(`saved, but the calendar did not sync: ${sync.error ?? "unknown error"} — save again to retry; otherwise it applies at the next resync`);
         }
         calendarSyncOwedRef.current = false;
+        if (sync.warnings?.length) {
+          // synced, but not all of it — say which calendars, don't just close
+          reload();
+          setSaveError(`saved and synced, but these calendars could not be read: ${sync.warnings.join("; ")}`);
+          return;
+        }
       }
       reload();
       onClose();
@@ -908,7 +920,11 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
 
         {/* scrollable content */}
         <div style={{ flex: 1, overflowY: "auto", minHeight: 0, padding: "24px 28px 8px" }}>
-          {body}
+          {/* nothing is editable while a save (and its calendar sync) is in
+              flight — an edit made then would be dropped when the dialog closes */}
+          <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+            {body}
+          </fieldset>
         </div>
 
         {/* footer */}

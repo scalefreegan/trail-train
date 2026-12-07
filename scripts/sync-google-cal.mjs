@@ -317,6 +317,7 @@ async function main() {
   }
 
   const raw = [];
+  const unread = [];
   for (const calId of calIds) {
     try {
       const items = await fetchEvents(token, calId, timeMin, timeMax);
@@ -326,7 +327,13 @@ async function main() {
       // One unreadable calendar (revoked share, typo'd id) must not kill
       // the whole sync — the others still carry schedule constraints.
       console.warn(`  ✗ ${calId}: ${e.message}`);
+      unread.push(`${calId}: ${e.message}`);
     }
+  }
+  // ...but when NONE could be read there is nothing to write: an empty
+  // snapshot would replace the last good one and look like a clear calendar.
+  if (calIds.length > 0 && unread.length === calIds.length) {
+    throw new Error(`no calendar could be read — ${unread[0]}`);
   }
 
   const mapped = raw
