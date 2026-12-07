@@ -113,6 +113,9 @@ const normalizeCalendarIds = (ids: string[], available: AccountCalendar[] | null
   return ownId && unique.includes("primary") ? unique.filter((id) => id !== ownId) : unique;
 };
 
+const calendarConfigKey = (c: { calendar_ids: string[]; childcare_markers: string[]; calendar_keywords: Record<string, string[]> }) =>
+  JSON.stringify([[...c.calendar_ids].sort(), c.childcare_markers, c.calendar_keywords]);
+
 type FormState = {
   training_philosophy: string;
   weekly_rest_day: string;
@@ -252,6 +255,12 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
   // the list as the dialog opened on it — calendar_ids is sent only when the
   // switches end up somewhere else
   const loadedCalendarIdsRef = useRef<string[]>([]);
+  // everything the calendar sync reads from this dialog, as last saved — a
+  // save that moves it owes a calendar sync, and keeps owing one until a
+  // sync succeeds
+  const loadedCalendarConfigRef = useRef("");
+  const calendarSyncOwedRef = useRef(false);
+  const [syncingCalendar, setSyncingCalendar] = useState(false);
   const [goalsError, setGoalsError] = useState<string | null>(null);
   const [physiologyNote, setPhysiologyNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -307,6 +316,12 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
         setCalendarError(d.calendar_error ?? null);
         setAccountCalendars(d.calendar?.available ?? null);
         loadedCalendarIdsRef.current = loadedCalendarIds;
+        loadedCalendarConfigRef.current = calendarConfigKey({
+          calendar_ids: loadedCalendarIds,
+          childcare_markers: d.calendar?.childcare_markers ?? [],
+          calendar_keywords: d.calendar?.calendar_keywords ?? {},
+        });
+        calendarSyncOwedRef.current = false;
         setGoalsError(d.goals_error ?? null);
         physiologyDirtyRef.current = new Set();
         // the server already fell back to defaults; the dialog shows them as
@@ -488,6 +503,23 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
         }
       }
       if (!res.ok) throw new Error(body?.error ?? `save failed (${res.status})`);
+      // Saved. If the save changed which calendars are read or how events are
+      // classified, pull the calendar now so it shows without a full resync.
+      const calendarNow = calendarConfigKey(form);
+      if (!calendarError && calendarNow !== loadedCalendarConfigRef.current) calendarSyncOwedRef.current = true;
+      loadedCalendarConfigRef.current = calendarNow;
+      loadedCalendarIdsRef.current = form.calendar_ids;
+      setDirty(false);
+      if (calendarSyncOwedRef.current) {
+        setSyncingCalendar(true);
+        const sync = await fetch("/api/calendar-sync", { method: "POST" })
+          .then((r) => r.json() as Promise<{ ok: boolean; error?: string }>)
+          .catch((e) => ({ ok: false, error: (e as Error).message }));
+        if (!sync.ok) {
+          throw new Error(`saved, but the calendar did not sync: ${sync.error ?? "unknown error"} — save again to retry, or it the calendar re-syncs when you save`);
+        }
+        calendarSyncOwedRef.current = false;
+      }
       reload();
       onClose();
     } catch (e) {
@@ -497,6 +529,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
       setSaveError((e as Error).message);
     } finally {
       setSaving(false);
+      setSyncingCalendar(false);
     }
   };
 
@@ -745,7 +778,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
 
         <Block>
           <Eyebrow>calendars</Eyebrow>
-          <Hint style={{ marginTop: 0 }}>which of your Google calendars the coach reads · applies at the next resync</Hint>
+          <Hint style={{ marginTop: 0 }}>which of your Google calendars the coach reads · the calendar re-syncs when you save</Hint>
           <div role="group" aria-label="calendars the coach reads" style={{ display: "grid", gap: 6, marginTop: 10 }}>
             {calendarRows.map((cal) => {
               const on = calendarIsOn(cal, form.calendar_ids);
@@ -769,7 +802,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
 
         <Block>
           <Eyebrow>calendar markers</Eyebrow>
-          <Hint style={{ marginTop: 0 }}>single words that mark childcare days when they appear in an event title · applies at the next resync</Hint>
+          <Hint style={{ marginTop: 0 }}>single words that mark childcare days when they appear in an event title · the calendar re-syncs when you save</Hint>
           {calendarError && (
             <p style={{ fontSize: 11.5, color: "var(--ember)", marginTop: 8 }}>{calendarError}</p>
           )}
@@ -807,7 +840,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
         {Object.keys(form.calendar_keywords).length > 0 && (
           <Block>
             <Eyebrow>calendar keywords</Eyebrow>
-            <Hint style={{ marginTop: 0 }}>title keywords that classify events (per classification) · applies at the next resync</Hint>
+            <Hint style={{ marginTop: 0 }}>title keywords that classify events (per classification) · the calendar re-syncs when you save</Hint>
             {Object.entries(form.calendar_keywords).map(([cls, words]) => (
               <div key={cls} style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
                 <span className="eyebrow" style={{ fontSize: 9, color: "var(--mist-dim)", width: 90, flexShrink: 0 }}>{cls}</span>
@@ -896,7 +929,7 @@ export default function CoachSettings({ onClose }: { onClose: () => void }) {
               color: saving || !form ? "var(--lamp)" : "var(--night)",
             }}
           >
-            {saving ? "saving…" : "save"}
+            {syncingCalendar ? "syncing calendar…" : saving ? "saving…" : "save"}
           </button>
         </div>
       </div>
