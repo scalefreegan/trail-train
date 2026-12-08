@@ -982,6 +982,71 @@ function chatApi(): Plugin {
   }
 }
 
+// Dev-only: POST /api/calendar-sync runs the calendar sync alone — no Strava,
+// no ring, no coach turn. The settings dialog calls it after a save that
+// changed which calendars are read or how events are classified, so the
+// change shows in seconds instead of waiting for the next full resync.
+// Answers JSON: { ok: true, warnings? } | { ok: true, skipped } |
+// { ok: false, error }. `warnings` names calendars that could not be read
+// while the rest synced.
+function calendarSyncApi(): Plugin {
+  const projectRoot = PROJECT_ROOT
+  type SyncResult = { ok: boolean; error?: string; warnings?: string[] }
+  // one line, short: Google's error bodies are multi-line JSON
+  const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 240)
+  let queue: Promise<unknown> = Promise.resolve()
+  const run = () => new Promise<SyncResult>((resolve) => {
+    const proc = spawn('node', [path.join(projectRoot, 'scripts/sync-google-cal.mjs')], { cwd: projectRoot })
+    let err = ''
+    let timedOut = false
+    // resolve only once the process is really gone, so the next run never
+    // overlaps a straggler
+    const timer = setTimeout(() => { timedOut = true; proc.kill('SIGKILL') }, 60_000)
+    proc.stdout.resume()
+    proc.stderr.on('data', (d) => { err += d.toString() })
+    proc.on('close', (code) => {
+      clearTimeout(timer)
+      if (timedOut) { resolve({ ok: false, error: 'the calendar sync took longer than 60 s' }); return }
+      // the script warns "✗ <calendar>: <why>" for each one it could not read
+      const lines = err.split('\n').map((l) => l.trim()).filter(Boolean)
+      const warnings = lines.filter((l) => l.startsWith('✗')).map((l) => oneLine(l.slice(1)))
+      if (code === 0) { resolve(warnings.length ? { ok: true, warnings } : { ok: true }); return }
+      const fatal = lines.filter((l) => !l.startsWith('✗')).join(' ')
+      resolve({ ok: false, error: oneLine(fatal) || `exit ${code}` })
+    })
+    proc.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: e.message }) })
+  })
+  return {
+    name: 'trail-train-calendar-sync-api',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/api/calendar-sync', async (req, res) => {
+        if (req.method !== 'POST') { res.statusCode = 405; res.end('POST required'); return }
+        if (crossSiteBlocked(req, res)) return
+        const json = (payload: unknown) => {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify(payload))
+        }
+        // never synced = not connected: nothing to refresh, and not an error
+        if (!fs.existsSync(path.join(projectRoot, 'web', 'public', 'google-cal.json'))) {
+          json({ ok: true, skipped: 'calendar not connected' }); return
+        }
+        // same seam as /api/refresh: the test servers never touch real accounts
+        if ((process.env.TRAIL_FAKE_SYNC || '').trim() === '1') {
+          json({ ok: true, fake: true }); return
+        }
+        // One at a time, each call its own run: a sync already in flight read
+        // profile.json BEFORE this caller's save, so joining it would report
+        // success for a selection it never fetched.
+        const mine = queue.then(run)
+        queue = mine
+        json(await mine)
+      })
+    },
+  }
+}
+
 // Dev-only settings endpoints backing the coach settings dialog (gear icon
 // in the coach rail).
 //   GET /api/settings — current preferences (state.json) + calendar config
@@ -3400,7 +3465,7 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
-  plugins: [react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  plugins: [react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a

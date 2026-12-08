@@ -48,8 +48,20 @@ test('each account calendar is a switch; switching one on and another off is wha
   // the fixture's "kid duty" marker has a space, which the dialog refuses to
   // save — take it off so the save goes through
   await dialog.getByRole('button', { name: 'kid duty ×' }).click()
+  // the first calendar sync after the save fails: the save stands, the
+  // dialog stays open and says so, and saving again retries the sync
+  let syncs = 0
+  await page.route('**/api/calendar-sync', async (route) => {
+    syncs += 1
+    if (syncs === 1) await route.fulfill({ json: { ok: false, error: 'token expired' } })
+    else await route.continue()
+  })
   await dialog.getByRole('button', { name: 'save', exact: true }).click()
+  await expect(dialog.getByText(/saved, but the calendar did not sync: token expired/)).toBeVisible()
   await expect.poll(readIds).toEqual(['fixture-family-calendar'])
+  await dialog.getByRole('button', { name: 'save', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(syncs).toBe(2)
   expect(trouble.pageErrors).toEqual([])
 })
 
@@ -102,8 +114,13 @@ test('"primary" and the account\'s own id are one calendar: stored once, one row
   // switching one on and back off is not a change: the save sends no list
   await group.getByRole('checkbox', { name: 'Work' }).check()
   await group.getByRole('checkbox', { name: 'Work' }).uncheck()
+  let synced = false
+  page.on('request', (r) => { if (r.url().includes('/api/calendar-sync')) synced = true })
   const put = page.waitForRequest((r) => r.url().includes('/api/settings') && r.method() === 'PUT')
   await dialog.getByRole('button', { name: 'save', exact: true }).click()
   expect((await put).postDataJSON().calendar).not.toHaveProperty('calendar_ids')
   expect(await readIds()).toEqual(['primary', 'fixture-own-calendar'])
+  // and nothing the calendar sync reads moved, so no sync was spent
+  await expect(dialog).toBeHidden()
+  expect(synced).toBe(false)
 })
