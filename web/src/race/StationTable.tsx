@@ -13,7 +13,7 @@ import {
 } from "./pacing";
 import { ALTITUDE_THRESHOLD_FT } from "./altitude";
 import { fmtDrive, fmtMargin, marginColor } from "./planBits";
-import { preloadWords } from "./fuelBatches";
+import { asSentence, preloadWords } from "./fuelBatches";
 
 /* ------------------------------------------------------------------ */
 /*  The aid stations, one line each.                                   */
@@ -301,7 +301,7 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
                             {" "}Fill <span className="numerals">{f.fill}</span> (M = mix, W = plain water).
                             {f.preloads.map((p) => ` ${preloadWords(p)}`).join("")}
                             {f.ration && <span style={{ color: "var(--ember)" }}> Ration: demand exceeds the flasks plus the pre-load.</span>}
-                            {" "}{f.supplement}
+                            {asSentence(f.supplement) && <> {asSentence(f.supplement)}</>}
                           </>
                         ) : (
                           <span style={{ color: "var(--mist-mute)" }}>

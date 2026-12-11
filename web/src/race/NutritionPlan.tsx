@@ -952,6 +952,7 @@ export function NutritionPlan() {
         <B>{fuelPlan.total_bloks + 2} blok packs</B>, <B>{fuelPlan.total_tabs + 4} salt tabs</B>.
           </p>
           {/* before you buy anything: also under "before", where race week reads it */}
+          {features.night && (
           <Cards>
         {features.night && (
         <Card
@@ -967,6 +968,7 @@ export function NutritionPlan() {
         </Card>
         )}
           </Cards>
+          )}
           {panels.drop_bag_card && (
       <Cards min={230}>
         {fuelPlan.drop_bags.map((bag) => {
