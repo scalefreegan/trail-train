@@ -30,6 +30,9 @@ test('the plan opens on the finish, with the tuning as a sentence until asked', 
   await adjust.click()
   const knobs = plan.getByRole('group', { name: 'Plan tuning' })
   await expect(knobs.getByRole('slider', { name: /race-day margin/i })).toBeVisible()
+  // the name and its value are set apart, not run together
+  const gap = await knobs.locator('.plan-knob > label > span').first().evaluate((el) => getComputedStyle(el).columnGap)
+  expect(gap).toBe('8px')
   await expect(knobs.getByRole('slider', { name: /early hold-back/i })).toBeVisible()
   await expect(knobs.getByRole('spinbutton', { name: /goal, hours/i })).toBeVisible()
 
