@@ -50,8 +50,15 @@ export function settingsHash(tab: SettingsTab = "athlete", focus: ConnectionKey 
   return `${PREFIX}/${tab}${focus ? `/${focus}` : ""}`;
 }
 
+// True when the app itself pushed the settings entry, so the entry below it is
+// the app: leaving can step back to it instead of pushing a new one (which
+// would leave browser Back pointing at settings again). A deep link or a
+// reload starts false, and leaving then pushes the plain address.
+let openedInApp = false;
+
 /** Open settings from anywhere in the app (a new history entry). */
 export function openSettings(tab: SettingsTab = "athlete", focus: ConnectionKey | null = null): void {
+  openedInApp = true;
   window.location.hash = settingsHash(tab, focus);
 }
 
@@ -78,6 +85,7 @@ export function useSettingsRoute() {
         return;
       }
       leaving.current = false;
+      if (!next) openedInApp = false;
       routeRef.current = next;
       setRoute(next);
     };
@@ -101,7 +109,8 @@ export function useSettingsRoute() {
     if (!routeRef.current) return true;
     if (guard.current && !guard.current()) return false;
     leaving.current = true;
-    window.location.hash = "";
+    if (openedInApp) history.back();
+    else window.location.hash = "";
     return true;
   }, []);
 

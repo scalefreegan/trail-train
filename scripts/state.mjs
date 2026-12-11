@@ -234,7 +234,7 @@ export function appendSectionText(state, appends) {
     const next = sections[section] ? `${sections[section]}\n\n${text}` : text;
     if (next.length > SECTION_TOTAL_MAX) {
       dropped.push({ ...a, reason: "section full" });
-      console.warn(`• section append rejected: ${section} would exceed ${SECTION_TOTAL_MAX} chars — trim it in the settings dialog`);
+      console.warn(`• section append rejected: ${section} would exceed ${SECTION_TOTAL_MAX} chars — trim it in settings`);
       continue;
     }
     sections[section] = next;

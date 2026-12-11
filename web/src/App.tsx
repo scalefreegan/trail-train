@@ -3654,6 +3654,16 @@ function AppBody() {
   }, [activeView]);
   // Settings opens with the rail closed, as today does: it is a page of its
   // own, and the coach is a click away on the chip.
+  // Back from settings: land at the top of the view with focus on its panel,
+  // as in-page navigation does — the control that was pressed is gone.
+  const wasOnSettings = useRef(onSettings);
+  useEffect(() => {
+    if (wasOnSettings.current && !onSettings) {
+      window.scrollTo(0, 0);
+      panelRef.current?.focus({ preventScroll: true });
+    }
+    wasOnSettings.current = onSettings;
+  }, [onSettings]);
   const onHome = activeTab === "today" || onSettings;
   const railShown = onHome ? homeRailOpen : railOpen;
   const toggleRail = () => {

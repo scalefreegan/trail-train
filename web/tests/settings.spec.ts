@@ -73,6 +73,12 @@ test('settings is a page of five tabs; arrows move between them, and back return
   await settingsRegion(page).getByRole('button', { name: '← Back' }).click()
   await expect(settingsRegion(page)).toHaveCount(0)
   await expect(page.getByText(/^the log$/i)).toBeVisible()
+  await expect(page.getByRole('tabpanel', { name: /training/i })).toBeFocused()
+  // Back stepped back rather than adding an entry: browser back leaves the app's
+  // first page alone instead of reopening settings
+  expect(page.url()).not.toContain('#/settings')
+  await page.goBack()
+  await expect(settingsRegion(page)).toHaveCount(0)
   expect(trouble.pageErrors).toEqual([])
 })
 
@@ -178,6 +184,8 @@ test('a calendar gone quiet says how to sign in again', async ({ page }) => {
 
 test('a "not connected" strip lands on that source\'s card with its steps open', async ({ page }) => {
   await page.route('**/google-cal.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  // short enough that the calendar card starts below the fold
+  await page.setViewportSize({ width: 1280, height: 480 })
   await openDashboard(page)
   const strip = page.getByText('◆ calendar not connected').locator('..')
   await strip.getByRole('button', { name: 'set up →' }).click()
@@ -233,4 +241,16 @@ test('a draft saved before a failed calendar sync becomes a listed note, not a d
   await settings.getByRole('button', { name: 'save', exact: true }).click()
   await expect(settings.getByRole('status').getByText('saved ✓')).toBeVisible()
   expect((await stored(page)).context.temporary.some((t: { text: string }) => t.text === 'sync-fail-note-test')).toBe(false)
+})
+
+test('a save on one tab does not send the goals block it never touched', async ({ page }) => {
+  await page.goto('/#/settings/athlete')
+  const settings = settingsRegion(page)
+  const before = (await stored(page)).weekly_rest_day ?? ''
+  await settings.getByLabel('weekly rest day').fill('Tuesday-test')
+  const put = page.waitForRequest((r) => r.url().includes('/api/settings') && r.method() === 'PUT')
+  await settings.getByRole('button', { name: 'save', exact: true }).click()
+  expect((await put).postDataJSON()).not.toHaveProperty('goals')
+  await expect(settings.getByRole('status').getByText('saved ✓')).toBeVisible()
+  await page.request.put('/api/settings', { data: { preferences: { weekly_rest_day: before } } })
 })

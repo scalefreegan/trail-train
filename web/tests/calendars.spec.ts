@@ -64,7 +64,7 @@ test('each account calendar is a switch; switching one on and another off is wha
     else await route.continue()
   })
   await settings.getByRole('button', { name: 'save', exact: true }).click()
-  await expect(settings.getByText(/saved, but the calendar did not sync: token expired/)).toBeVisible()
+  await expect(settings.getByRole('status').getByText(/saved, but the calendar did not sync: token expired/)).toBeVisible()
   await expect.poll(readIds).toEqual(['fixture-family-calendar'])
   await expect(page.getByRole('tab', { name: 'Calendar · unsaved' })).toBeVisible()
   await settings.getByRole('button', { name: 'save', exact: true }).click()

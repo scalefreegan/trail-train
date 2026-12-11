@@ -177,9 +177,11 @@ function ConnectionCard({ card, focused }: { card: Card; focused: boolean }) {
     setSeen({ state, focused });
     if ((state === "missing" && seen.state !== state) || (focused && !seen.focused)) setOpen(true);
   }
+  // and again once the cards above have loaded and reached their height
+  const settled = state !== "loading";
   useEffect(() => {
     if (focused) document.getElementById(`connection-${key}`)?.scrollIntoView({ block: "start" });
-  }, [focused, key]);
+  }, [focused, key, settled]);
 
   const headId = `connection-${key}-title`;
   const stepsId = `connection-${key}-steps`;

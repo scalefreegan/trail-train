@@ -13,7 +13,7 @@
 // below (known ids, section baselines, sparse physiology) cover them all.
 // Dev-only like chat/resync: the endpoints live in vite dev middleware.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePersistentState, useRefresh, type CoachContext, type TemporaryContextItem } from "../data";
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS, PHYSIOLOGY_KEYS, type PhysiologyKey } from "../contracts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
@@ -279,6 +279,8 @@ function tabForError(message: string): SettingsTab | null {
   return null;
 }
 
+const NARROW = "(max-width: 760px)";
+
 const TAB_BLURB: Record<SettingsTab, string> = {
   athlete: "Your body and your week. The race plan and the coach read these.",
   goals: "What the coach trains you toward when no race is active, and how you like to get there.",
@@ -386,7 +388,8 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
         childcare_markers: d.calendar?.childcare_markers ?? [],
         calendar_keywords: d.calendar?.calendar_keywords ?? {},
       });
-      calendarSyncOwedRef.current = false;
+      // (an owed calendar sync is NOT reset here: a discard or a read-back
+      // leaves the saved calendar config un-synced all the same)
       setGoalsError(d.goals_error ?? null);
       physiologyDirtyRef.current = new Set();
       // the server already fell back to defaults; the page shows them as
@@ -426,7 +429,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
           },
         },
       });
-      setDirtyTabs(new Set());
+      setDirtyTabs(calendarSyncOwedRef.current ? new Set(["calendar"]) : new Set());
       setLoadError(null);
   }, []);
 
@@ -447,6 +450,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const patch = useCallback((where: SettingsTab, p: Partial<FormState>) => {
     setDirtyTabs((s) => (s.has(where) ? s : new Set(s).add(where)));
     setSavedNote(null);
+    setSaveError(null);
     setForm((f) => (f ? { ...f, ...p } : f));
   }, []);
 
@@ -499,9 +503,12 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   };
 
   const save = async () => {
-    if (!form || saving) return;
+    if (!form || saving || !hasUnsaved) return;
     // a refused save shows the tab the problem is on
-    const bandProblem = goalsBandProblem(form.goals);
+    // goals go out only when edited here: an untouched (or never-set-up)
+    // goals block must not refuse a save made on another tab
+    const sendGoals = dirtyTabs.has("goals");
+    const bandProblem = sendGoals ? goalsBandProblem(form.goals) : null;
     if (bandProblem) { setSaveError(bandProblem); selectTab("goals"); return; }
     const physProblem = physiologyProblem(form.physiology);
     if (physProblem) { setSaveError(physProblem); selectTab("athlete"); return; }
@@ -535,13 +542,15 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
               known_ids: knownIdsRef.current,
             },
           },
-          goals: {
-            ...form.goals,
-            weekly_volume_band: {
-              dist_mi: form.goals.weekly_volume_band.dist_mi as number[],
-              vert_ft: form.goals.weekly_volume_band.vert_ft as number[],
+          ...(sendGoals ? {
+            goals: {
+              ...form.goals,
+              weekly_volume_band: {
+                dist_mi: form.goals.weekly_volume_band.dist_mi as number[],
+                vert_ft: form.goals.weekly_volume_band.vert_ft as number[],
+              },
             },
-          },
+          } : {}),
           // a corrupt profile.json makes every profile-owned edit refusable
           // server-side; don't send them at all in that case
           ...(calendarError ? {} : {
@@ -667,12 +676,21 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
 
   // Land at the top with focus on the heading, as a new page does.
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  // (Not when a link aimed at one connection: its card scrolls itself into
+  // view, and child effects run before this one.)
+  const landOnCard = route.focus != null;
   useEffect(() => {
-    window.scrollTo(0, 0);
+    if (!landOnCard) window.scrollTo(0, 0);
     headingRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [landOnCard]);
 
-  // vertical tablist: arrows move AND select (automatic activation), roving tabindex
+  // the tab list is a column beside the panel, or a row above it on a phone
+  // (index.css, max-width: 760px) — its orientation says which
+  const narrow = useSyncExternalStore(
+    (cb) => { const m = window.matchMedia(NARROW); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
+    () => window.matchMedia(NARROW).matches,
+  );
+  // tablist: arrows move AND select (automatic activation), roving tabindex
   const tabRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
   const onTabKey = (e: React.KeyboardEvent, i: number) => {
     const last = SETTINGS_TABS.length - 1;
@@ -1036,6 +1054,9 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
 
   const unsavedList = SETTINGS_TABS.filter((t) => unsavedTabs.has(t)).map((t) => SETTINGS_TAB_LABEL[t]);
   const showBar = !!form && (hasUnsaved || saving || !!saveError || !!savedNote);
+  const barText = saveError ?? (hasUnsaved
+    ? `unsaved changes · ${unsavedList.join(", ")}`
+    : savedNote ? "saved ✓" : "");
 
   return (
     <section className="settings" aria-labelledby="settings-title">
@@ -1046,7 +1067,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
       </div>
 
       <div className="settings-body">
-        <div role="tablist" aria-label="settings sections" aria-orientation="vertical" className="settings-tabs">
+        <div role="tablist" aria-label="settings sections" aria-orientation={narrow ? "horizontal" : "vertical"} className="settings-tabs">
           {SETTINGS_TABS.map((t, i) => (
             <button
               key={t}
@@ -1086,19 +1107,21 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
         </div>
       </div>
 
+      {/* always mounted, so what a save says is announced */}
+      <span role="status" className="visually-hidden">{barText}</span>
       {showBar && (
         <div className="settings-savebar" role="region" aria-label="save settings">
-          <span role="status" style={{ marginRight: "auto", fontSize: 12, minWidth: 0,
+          <span aria-hidden style={{ marginRight: "auto", fontSize: 12, minWidth: 0,
             color: saveError ? "var(--ember)" : savedNote && !hasUnsaved ? "var(--pine)" : "var(--mist-dim)" }}>
-            {saveError ?? (hasUnsaved
-              ? `unsaved changes · ${unsavedList.join(", ")}`
-              : savedNote ? "saved ✓" : "")}
+            {barText}
           </span>
           {hasUnsaved && (
             <button className="chip" onClick={discard} disabled={saving} style={{ fontSize: 10 }}>discard</button>
           )}
           <button
-            className="chip" onClick={save} disabled={saving || !form || !hasUnsaved}
+            // aria-disabled, not disabled: a disabled button drops keyboard
+            // focus to <body> the moment it is pressed (save() returns early)
+            className="chip" onClick={save} aria-disabled={saving || !form || !hasUnsaved}
             style={{
               fontSize: 10, padding: "5px 16px",
               background: saving || !hasUnsaved ? "transparent" : "var(--lamp)",
