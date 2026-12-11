@@ -633,3 +633,31 @@ a { color: inherit; }
   .station-more { padding: 2px 12px 14px 12px; }
   .disclose-body { padding-left: 18px; }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Fuel tab, in batches (race/NutritionPlan.tsx): the batch buttons,  */
+/*  one-line legs, and the "why" that opens under a card.              */
+/* ------------------------------------------------------------------ */
+.fuel-batches { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 18px; }
+.fuel-batches .chip { min-height: 38px; padding: 0 14px; font-size: 10px; }
+.fuel-batch { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.fuel-lead { margin: 0; max-width: 72ch; font-family: var(--font-display); font-weight: 600; font-size: 18px; line-height: 1.35; color: var(--mist); }
+.fuel-sub { display: block; font-size: 9px; margin-bottom: 8px; }
+.why-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 0; text-align: left; font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mist-dim); }
+.why-toggle:hover { color: var(--lamp); }
+.why-toggle:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.leg-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(120px, 1fr) 64px 60px 100px;
+  gap: 12px;
+  align-items: center;
+  padding: 0 18px;
+}
+@media (max-width: 760px) {
+  .leg-grid { grid-template-columns: minmax(0, 1fr) 56px 52px 88px; gap: 8px; padding: 0 12px; }
+  .leg-grid > .col-when { display: none; }
+}
+@media (max-width: 420px) {
+  .leg-grid { grid-template-columns: minmax(0, 1fr) 52px 48px; }
+  .leg-grid > .col-gels { display: none; }
+}
