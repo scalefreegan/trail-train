@@ -68,7 +68,8 @@ test('a leg is one line and opens to what to carry and how to fill', async ({ pa
   await expect(page.locator('.leg-row .station-more')).toHaveCount(0)
 
   // the race-wide totals the old stat strip held are still on this batch
-  await expect(page.getByText(/Whole race: about/)).toBeVisible()
+  await expect(page.getByText(/Whole race: about [\d.]+ kg of carbohydrate, \d+ gels/)).toBeVisible()
+  await expect(page.getByText(/\d+ blok packs, \d+ salt tabs, \d+ scoops of mix/)).toBeVisible()
 })
 
 test('a card says what to do, and its reasoning opens in place', async ({ page }) => {
@@ -80,7 +81,8 @@ test('a card says what to do, and its reasoning opens in place', async ({ page }
   await expect(page.getByText('If the stomach turns')).toBeVisible()
   await expect(page.getByText(/Drop the next caffeine dose first/i)).toBeVisible()
   await expect(page.getByText(/Cheapest thing first/)).toHaveCount(0)
-  const why = page.getByRole('button', { name: 'why in that order' })
+  // each why is named for its card, so two cards' "why" can be told apart
+  const why = page.getByRole('button', { name: 'why in that order: If the stomach turns' })
   await expect(why).toHaveAttribute('aria-expanded', 'false')
   await why.click()
   await expect(why).toHaveAttribute('aria-expanded', 'true')
@@ -109,6 +111,8 @@ test('every batch holds what its section held before', async ({ page }) => {
 
   await batchButton(page, 'Drop bags').click()
   await expect(page.getByText(/Buy list with spares/)).toBeVisible()
+  await expect(page.getByText('Check the Tailwind flavor')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Drop bags' })).toBeVisible()
   await expect(page.getByText('Vest at start')).toBeVisible()
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fuel-bags.png`, fullPage: true })
 

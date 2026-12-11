@@ -1,7 +1,7 @@
 // The fuel view's batches and its leg wording (web/src/race/fuelBatches.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fuelBatches, resolveBatch, gelWords } from "../web/src/race/fuelBatches.ts";
+import { fuelBatches, resolveBatch, gelWords, asSentence, preloadWords } from "../web/src/race/fuelBatches.ts";
 
 test("a night race with drop bags has all six batches, race day first", () => {
   assert.deepEqual(fuelBatches({ night: true, dropBags: true }).map((b) => b.id),
@@ -35,6 +35,19 @@ test("gels in words: caffeinated ones are part of the count, not extra", () => {
 });
 
 test("more caffeinated gels than the carb plan asks gels for is said, and flagged", () => {
-  assert.deepEqual(gelWords(1, 2), { text: "2 caffeinated gels, where the carb plan asks for only 1", over: true });
-  assert.deepEqual(gelWords(0, 1), { text: "1 caffeinated gel, where the carb plan asks for only 0", over: true });
+  assert.deepEqual(gelWords(1, 2), { text: "2 caffeinated gels", over: true });
+  assert.deepEqual(gelWords(0, 1), { text: "1 caffeinated gel", over: true });
+});
+
+test("a phase note becomes a sentence; an empty one stays empty", () => {
+  assert.equal(asSentence("gels lead; chews while chewing is easy"), "Gels lead; chews while chewing is easy.");
+  assert.equal(asSentence("  Whatever stays down.  "), "Whatever stays down.");
+  assert.equal(asSentence(""), "");
+  assert.equal(asSentence(null), "");
+});
+
+test("a pre-load is drunk before leaving, or at a water stop on the way through", () => {
+  assert.match(preloadWords({ at: null, ml: 250 }), /^Drink 250 mL at the aid station before leaving/);
+  assert.match(preloadWords({ at: "Cold Fork", ml: 100 }), /^Drink 100 mL at Cold Fork on the way through/);
+  assert.doesNotMatch(preloadWords({ at: "Cold Fork", ml: 100 }), /before leaving/);
 });

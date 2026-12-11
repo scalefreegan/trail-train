@@ -8,7 +8,7 @@ import { fmtElapsed, raceClockH } from "./pacing";
 import { raceLocalParts, raceWeekLabels } from "./clock";
 import { raceWeekProse } from "./raceWeek";
 import { useRunCourseAgain } from "./runCourseAgain";
-import { fuelBatches, gelWords, resolveBatch, type FuelBatchId } from "./fuelBatches";
+import { asSentence, fuelBatches, gelWords, preloadWords, resolveBatch, type FuelBatchId } from "./fuelBatches";
 
 /* ------------------------------------------------------------------ */
 /*  Nutrition plan — the whole intake picture in one place: race week, */
@@ -56,7 +56,9 @@ function Card({ title, meta, accent, children, why }: {
         {children}
       </div>
       <div style={{ marginTop: "auto" }}>
-        <button type="button" className="why-toggle" aria-expanded={open} aria-controls={open ? whyId : undefined}
+        {/* named for its card: several cards share the label "why" */}
+        <button type="button" className="why-toggle" aria-label={`${why.label}: ${title}`}
+          aria-expanded={open} aria-controls={open ? whyId : undefined}
           onClick={() => setOpen((v) => !v)}>
           <span aria-hidden className="station-mark">{open ? "−" : "+"}</span>
           {why.label}
@@ -309,6 +311,9 @@ function LegRow({ seg, caf, clock, first, show, open, onToggle }: {
           <span aria-hidden className="station-mark">{open ? "−" : "+"}</span>
           <span className="station-title">{seg.from}</span>
           <span style={{ fontSize: 13, color: "var(--mist-mute)" }}>to {seg.to}</span>
+          {/* on the name, not only in the gels cell: that column goes on a
+              narrow phone, and the legend under the table still points here */}
+          {gels.over && <span style={{ color: "var(--ember)", fontWeight: 700 }} title="more caffeinated gels than the carb plan asks gels for">*</span>}
           {flags.map(([f, c]) => (
             <span key={f} className="eyebrow" style={{ fontSize: 8, color: c, border: `1px solid ${c}`, padding: "1px 4px" }}>{f}</span>
           ))}
@@ -325,7 +330,7 @@ function LegRow({ seg, caf, clock, first, show, open, onToggle }: {
           {cafHere > 0 && (
             <span style={{ color: gels.over ? "var(--ember)" : "var(--lamp)", marginLeft: 6 }}
               title={`${cafHere} of them caffeinated`}>
-              ({cafHere} caf){gels.over && "*"}
+              ({cafHere} caf)
             </span>
           )}
         </span>
@@ -343,19 +348,18 @@ function LegRow({ seg, caf, clock, first, show, open, onToggle }: {
             {extras.length > 0 && <>, {extras.join(" and ")}</>}.
             {gels.over && (
               <span style={{ color: "var(--ember)" }}>
-                {" "}The dose is scheduled by darkness, not carb demand, so this leg runs about {(cafHere - seg.gels) * 25} g over its carb target.
+                {" "}The carb plan asks this leg for {seg.gels === 0 ? "no gels" : `only ${count(seg.gels, "gel")}`}; the caffeine is
+                scheduled by darkness, not carb demand, so the leg runs about {(cafHere - seg.gels) * 25} g over its carb target.
               </span>
             )}
-            {" "}{seg.supplement}
+            {asSentence(seg.supplement) && <> {asSentence(seg.supplement)}</>}
           </p>
           <p className="station-note">
             <B>Drink:</B> {(seg.fluid_ml / 1000).toFixed(1)} L
-            {show.heat && seg.heat && ", heat-adjusted"}{show.night && seg.night && ", overnight"}.
+            {show.heat && seg.heat && ", heat-adjusted"}.
             {" "}Fill <span className="numerals" style={{ color: "var(--mist)" }}>{seg.fill}</span> (M is a flask of mix, W a flask of plain water)
             {seg.extra_fill && <span style={{ color: "var(--ember)" }}>, one more flask than usual</span>}.
-            {seg.preloads.map((p, i) => (
-              <span key={i}> Drink {p.ml} mL at {p.at ?? "the aid station"} before leaving; that part is drunk, not carried.</span>
-            ))}
+            {seg.preloads.map((p, i) => <span key={i}> {preloadWords(p)}</span>)}
             {seg.ration && <span style={{ color: "var(--ember)" }}> Ration: this leg needs more than the flasks plus the pre-load can hold.</span>}
           </p>
         </div>
@@ -390,6 +394,7 @@ export function NutritionPlan() {
   const [wanted, setWanted] = useState<FuelBatchId>("race");
   const batch = resolveBatch(batches, wanted);
   const [openLegs, setOpenLegs] = useState<Set<number>>(() => new Set());
+  const batchRegionId = useId();
   const cfg = nutrition.caffeine;
   // body mass comes from the athlete profile, not the race folder (tt-yib.9)
   const bodyKg = physiology.body_kg;
@@ -488,7 +493,8 @@ export function NutritionPlan() {
   const legShow = { caf: features.night, heat: features.heat, night: features.night };
   const firstRate = nutrition.phases[0].carb_g_hr;
   const lastRate = nutrition.phases[nutrition.phases.length - 1].carb_g_hr;
-  const allLegsOpen = fuelPlan.segments.every((_, i) => openLegs.has(i));
+  const allLegsOpen = fuelPlan.segments.length > 0 && fuelPlan.segments.every((_, i) => openLegs.has(i));
+  const batchLabel = batches.find((b) => b.id === batch)?.label ?? "";
   const toggleLeg = (i: number) => setOpenLegs((prev) => {
     const next = new Set(prev);
     if (!next.delete(i)) next.add(i);
@@ -558,12 +564,13 @@ export function NutritionPlan() {
       <div className="fuel-batches" role="group" aria-label="Fuel plan sections">
         {batches.map((b) => (
           <button key={b.id} type="button" className={"chip" + (batch === b.id ? " active" : "")}
-            aria-pressed={batch === b.id} onClick={() => setWanted(b.id)}>
+            aria-pressed={batch === b.id} aria-controls={batchRegionId} onClick={() => setWanted(b.id)}>
             {b.label}
           </button>
         ))}
       </div>
 
+      <div id={batchRegionId} role="region" aria-label={batchLabel}>
       {/* ---------------- race day ---------------- */}
       {batch === "race" && (
         <div className="fuel-batch">
@@ -944,6 +951,22 @@ export function NutritionPlan() {
           : <B>{fuelPlan.total_gels + 3} gels</B>},{" "}
         <B>{fuelPlan.total_bloks + 2} blok packs</B>, <B>{fuelPlan.total_tabs + 4} salt tabs</B>.
           </p>
+          {/* before you buy anything: also under "before", where race week reads it */}
+          <Cards>
+        {features.night && (
+        <Card
+          title="Check the Tailwind flavor"
+          accent="lamp"
+          why={{
+            label: "why it matters",
+            body: `The plan fills ${fuelPlan.total_hcf_scoops} mix flasks across the race. A caffeinated flavor at ~35 mg per scoop would add roughly ${Math.round(fuelPlan.total_hcf_scoops * 35)} mg of untracked caffeine on top of the ${caf.gel_mg_total} mg from gels — enough on its own to push peak load past the ceiling this page is built around.`,
+          }}
+        >
+          <Li>Confirm the mix is a <B>non-caffeinated</B> flavor.</Li>
+          <Li>Nothing else in this plan assumes caffeine from the drink.</Li>
+        </Card>
+        )}
+          </Cards>
           {panels.drop_bag_card && (
       <Cards min={230}>
         {fuelPlan.drop_bags.map((bag) => {
@@ -1121,6 +1144,8 @@ export function NutritionPlan() {
 
         </div>
       )}
+
+      </div>
 
       {/* ---------------- provenance ---------------- */}
       <div style={{ marginTop: 26, paddingTop: 14, borderTop: "1px solid var(--edge)", fontSize: 12, color: "var(--mist-mute)", lineHeight: 1.6, maxWidth: "76ch" }}>
