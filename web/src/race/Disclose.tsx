@@ -10,6 +10,9 @@ import type { Tone } from "./planFacts";
 /* ------------------------------------------------------------------ */
 
 
+/** What the dot's colour says, for anyone who cannot see it. */
+const SAID: Record<Tone, string> = { ok: "", info: "", watch: "Worth a look:", warn: "Warning:" };
+
 export function Disclose({ tone, verdict, more = "why", children, defaultOpen = false }: {
   /** the dot: is this line good news, something to weigh, or a problem */
   tone: Tone;
@@ -27,7 +30,10 @@ export function Disclose({ tone, verdict, more = "why", children, defaultOpen = 
       <button type="button" className="disclose-head" aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => setOpen((v) => !v)}>
         <span aria-hidden className="disclose-dot" style={{ background: TONE[tone] }} />
-        <span className="disclose-verdict">{verdict}</span>
+        <span className="disclose-verdict">
+          {SAID[tone] && <span className="visually-hidden">{SAID[tone]} </span>}
+          {verdict}
+        </span>
         <span className="eyebrow disclose-more">{open ? "hide" : more}</span>
       </button>
       {open && <div id={id} className="disclose-body">{children}</div>}

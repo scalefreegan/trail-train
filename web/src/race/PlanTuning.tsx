@@ -17,13 +17,23 @@ const numStyle = {
   color: "var(--mist)", fontSize: 13, padding: "6px 8px",
 } as const;
 
-function Knob({ label, value, hint, children }: { label: string; value?: ReactNode; hint: ReactNode; children: ReactNode }) {
+/** A slider with its name, its value and a sentence on what it does. The
+    sentence DESCRIBES the control (aria-describedby); only the name and the
+    value label it. */
+function Knob({ label, value, hint, min, max, step, current, onChange }: {
+  label: string; value: string; hint: ReactNode;
+  min: number; max: number; step: number; current: number; onChange: (n: number) => void;
+}) {
+  const hintId = useId();
   return (
-    <label className="plan-knob">
-      <span>{label}{value != null && <strong className="numerals">{value}</strong>}</span>
-      {children}
-      <span className="plan-knob-hint">{hint}</span>
-    </label>
+    <div className="plan-knob">
+      <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <span>{label}<strong className="numerals">{value}</strong></span>
+        <input type="range" min={min} max={max} step={step} value={current} aria-describedby={hintId}
+          onChange={(e) => onChange(Number(e.target.value))} />
+      </label>
+      <span id={hintId} className="plan-knob-hint">{hint}</span>
+    </div>
   );
 }
 
@@ -66,26 +76,18 @@ export function PlanTuning() {
       {open && (
         <div id={panelId} className="plan-knobs" role="group" aria-label="Plan tuning">
           <Knob label="Race-day margin" value={`+${calibration.toFixed(1)}%`}
-            hint="Training runs are stronger efforts than a pace you can hold all race, so every projected pace is slowed by this much.">
-            <input type="range" min={0} max={12} step={0.5} value={calibration}
-              onChange={(e) => set.calibration(Number(e.target.value))} />
-          </Knob>
+            min={0} max={12} step={0.5} current={calibration} onChange={set.calibration}
+            hint="Training runs are stronger efforts than a pace you can hold all race, so every projected pace is slowed by this much." />
           <Knob label="Early hold-back" value={`+${restraint.toFixed(1)}%`}
-            hint={`This much slower than model pace through ${u.distUnit} ${u.dist(win.fullMi, 0)}, tapering off by ${u.dist(win.endMi, 0)}. Held-back distance also ages the fatigue clock less, which flattens the late fade.`}>
-            <input type="range" min={0} max={15} step={0.5} value={restraint}
-              onChange={(e) => set.restraint(Number(e.target.value))} />
-          </Knob>
+            min={0} max={15} step={0.5} current={restraint} onChange={set.restraint}
+            hint={`This much slower than model pace through ${u.distUnit} ${u.dist(win.fullMi, 0)}, tapering off by ${u.dist(win.endMi, 0)}. Held-back distance also ages the fatigue clock less, which flattens the late fade.`} />
           <Knob label={`Fatigue per 10 ${u.distUnit}`} value={`+${fatigue.toFixed(1)}%`}
-            hint="How much pace fades with distance, compounding.">
-            <input type="range" min={0} max={10} step={0.5} value={fatigue}
-              onChange={(e) => set.fatigue(Number(e.target.value))} />
-          </Knob>
+            min={0} max={10} step={0.5} current={fatigue} onChange={set.fatigue}
+            hint="How much pace fades with distance, compounding." />
           {showAltitude && alt && (
             <Knob label="Altitude penalty" value={`${altitude.toFixed(0)}%`}
-              hint={`100% is the published curve: nothing below ${u.elev(ALTITUDE_THRESHOLD_FT)} ${u.elevUnit}, then a cost per ${u.system === "metric" ? "300 m" : "1,000 ft"} above your acclimated elevation. 0% switches it off. This course peaks at a ${u.elev(alt.max_seg_ele_ft)} ${u.elevUnit} segment; at ${altitude}% the model adds ${fmtElapsed(alt.added_h)}.`}>
-              <input type="range" min={0} max={150} step={5} value={altitude}
-                onChange={(e) => set.altitude(Number(e.target.value))} />
-            </Knob>
+              min={0} max={150} step={5} current={altitude} onChange={set.altitude}
+              hint={`100% is the published curve: nothing below ${u.elev(ALTITUDE_THRESHOLD_FT)} ${u.elevUnit}, then a cost per ${u.system === "metric" ? "300 m" : "1,000 ft"} above your acclimated elevation. 0% switches it off. This course peaks at a ${u.elev(alt.max_seg_ele_ft)} ${u.elevUnit} segment; at ${altitude}% the model adds ${fmtElapsed(alt.added_h)}.`} />
           )}
           {/* Days at altitude before the gun — the other half of the term
               the slider above scales: 12,000 ft after four days and after

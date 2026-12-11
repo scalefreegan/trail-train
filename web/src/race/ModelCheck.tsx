@@ -247,6 +247,7 @@ export function ModelCheck() {
   const goalVerdict =
     goal.kind === "none" ? <>The model puts your finish between {range}, most likely {fmtElapsed(proj.finish_h.avg)}.</>
     : goal.kind === "faster-than-best" ? <>Your {fmtElapsed(proj.goal_h!)} goal is {fmtSpan(goal.byH)} faster than the model's best case.</>
+    : goal.kind === "on-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal sits on the expected finish.</>
     : goal.kind === "ahead-of-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal is inside the range, {fmtSpan(goal.byH)} ahead of expected.</>
     : goal.kind === "behind-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal is inside the range, {fmtSpan(goal.byH)} behind expected.</>
     : <>Your {fmtElapsed(proj.goal_h!)} goal is {fmtSpan(goal.byH)} slower than the model's worst case.</>;
@@ -454,7 +455,7 @@ export function ModelCheck() {
                   {[...cal.altitude.runs].slice(0, 6).map((r, i) => (
                     <div key={`${r.date}-${r.title}-${i}`} style={{ display: "grid", gridTemplateColumns: "74px 56px 72px 1fr 100px", gap: 8, alignItems: "baseline", padding: "3px 0", borderBottom: "1px dotted var(--edge)" }}>
                       <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{r.date}</span>
-                      <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{r.distance_mi.toFixed(1)} {u.distUnit}</span>
+                      <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{u.dist(r.distance_mi, 1)} {u.distUnit}</span>
                       <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{u.elev(r.mean_ele_ft)} {u.elevUnit}</span>
                       <span style={{ fontSize: 11.5, color: "var(--mist-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
                       <span className="numerals" style={{ fontSize: 11.5, textAlign: "right", color: r.err_pct > 0 ? "var(--ember)" : "var(--creek)" }}>

@@ -622,13 +622,14 @@ a { color: inherit; }
   .station-grid, .station-grid.no-fuel { grid-template-columns: minmax(0, 1.6fr) 44px minmax(132px, 1.1fr) 84px; gap: 10px; }
   .station-grid.has-actual, .station-grid.no-fuel.has-actual { grid-template-columns: minmax(0, 1.4fr) 40px minmax(132px, 1.1fr) 66px 78px; }
   .station-grid > .col-stop, .station-grid > .col-carry { display: none; }
+  /* the range stacks under the ETA: side by side it outgrows the track */
+  .eta-range { display: block; margin-left: 0; }
 }
 @media (max-width: 600px) {
   /* the ETA track fits the range stacked under it ("11:14p–2:00a+1") */
   .station-grid, .station-grid.no-fuel { grid-template-columns: minmax(0, 1fr) 38px 104px; gap: 8px; padding: 0 12px; }
   .station-grid.has-actual, .station-grid.no-fuel.has-actual { grid-template-columns: minmax(0, 1fr) 34px 104px 58px; }
   .station-grid > .col-margin { display: none; }
-  .eta-range { display: block; margin-left: 0; }
   .station-more { padding: 2px 12px 14px 12px; }
   .disclose-body { padding-left: 18px; }
 }

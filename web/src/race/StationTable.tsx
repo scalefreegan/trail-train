@@ -108,7 +108,7 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "6px 12px", padding: "10px 18px", borderBottom: "1px solid var(--edge)" }}>
         <span style={{ fontSize: 12.5, color: "var(--mist-mute)" }}>Open a station for its notes, split, fuel and stop.</span>
         <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 8 }}>
-          <button type="button" className="chip" aria-pressed={showRange} onClick={() => setShowRange((v) => !v)}
+          <button type="button" className="chip" onClick={() => setShowRange((v) => !v)}
             style={{ fontSize: 9, minHeight: 30, padding: "0 10px" }}>
             {showRange ? "hide range" : "show range"}
           </button>
@@ -119,7 +119,7 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
         </span>
       </div>
 
-      <div className={gridClass} style={{ padding: "9px 18px", borderBottom: "1px solid var(--edge-bright)" }}>
+      <div className={gridClass} style={{ paddingTop: 9, paddingBottom: 9, borderLeft: "2px solid transparent", borderBottom: "1px solid var(--edge-bright)" }}>
         <span className="eyebrow" style={head}>station</span>
         <span className="eyebrow" style={{ ...head, textAlign: "right" }}>{u.distUnit}</span>
         <span className="eyebrow" style={head}

@@ -26,6 +26,7 @@ export function PlanSummary() {
 
   const goalNote =
     goal.kind === "faster-than-best" ? `${fmtSpan(goal.byH)} faster than the model's best case`
+    : goal.kind === "on-expected" ? "right on the expected finish"
     : goal.kind === "ahead-of-expected" ? `inside the range, ${fmtSpan(goal.byH)} ahead of expected`
     : goal.kind === "behind-expected" ? `inside the range, ${fmtSpan(goal.byH)} behind expected`
     : goal.kind === "slower-than-worst" ? `${fmtSpan(goal.byH)} slower than the model's worst case`

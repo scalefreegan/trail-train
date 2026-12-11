@@ -19,8 +19,15 @@ test("a goal inside the band is placed against the expected finish", () => {
 
 test("the band's own edges count as inside it", () => {
   assert.equal(goalStanding(band, 33).kind, "ahead-of-expected");
-  assert.equal(goalStanding(band, 35.5).kind, "ahead-of-expected");
+  assert.equal(goalStanding(band, 35.5).kind, "on-expected");
   assert.equal(goalStanding(band, 38).kind, "behind-expected");
+});
+
+test("a goal within 30 seconds of expected is on it, either side", () => {
+  assert.deepEqual(goalStanding(band, 35.5 + 20 / 3600), { kind: "on-expected" });
+  assert.deepEqual(goalStanding(band, 35.5 - 20 / 3600), { kind: "on-expected" });
+  assert.equal(goalStanding(band, 35.5 + 60 / 3600).kind, "behind-expected");
+  assert.equal(GOAL_TONE["on-expected"], "ok");
 });
 
 test("a goal slower than the worst case, and no goal at all", () => {

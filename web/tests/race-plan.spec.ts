@@ -42,7 +42,7 @@ test('the plan opens on the finish, with the tuning as a sentence until asked', 
   await expect(plan.getByRole('slider')).toHaveCount(0)
 })
 
-test('a station is one line, and opens to everything the old table held', async ({ page }) => {
+test('a station is one line, and opens to its arrivals, split and stop', async ({ page }) => {
   await page.goto('/')
   await openRaceTab(page)
   const plan = page.getByRole('group', { name: 'Race-day plan' })

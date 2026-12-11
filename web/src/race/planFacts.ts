@@ -18,6 +18,8 @@ export type GoalStanding =
   /** no goal typed, or one the planned stops make unreachable */
   | { kind: "none" }
   | { kind: "faster-than-best"; byH: number }
+  /** within 30 s of the expected finish */
+  | { kind: "on-expected" }
   | { kind: "ahead-of-expected"; byH: number }
   | { kind: "behind-expected"; byH: number }
   | { kind: "slower-than-worst"; byH: number };
@@ -29,6 +31,8 @@ export function goalStanding(
   goalH: number | null,
 ): GoalStanding {
   if (goalH == null || !Number.isFinite(goalH)) return { kind: "none" };
+  // within 30 s of expected: "0 min ahead of expected" would be a non-answer
+  if (Math.abs(goalH - finish.avg) < 1 / 120) return { kind: "on-expected" };
   if (goalH < finish.best) return { kind: "faster-than-best", byH: finish.best - goalH };
   if (goalH <= finish.avg) return { kind: "ahead-of-expected", byH: finish.avg - goalH };
   if (goalH <= finish.worst) return { kind: "behind-expected", byH: goalH - finish.avg };
@@ -38,6 +42,7 @@ export function goalStanding(
 export const GOAL_TONE: Record<GoalStanding["kind"], Tone> = {
   "none": "info",
   "faster-than-best": "warn",
+  "on-expected": "ok",
   "ahead-of-expected": "watch",
   "behind-expected": "ok",
   "slower-than-worst": "ok",

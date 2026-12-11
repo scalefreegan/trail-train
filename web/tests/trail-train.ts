@@ -263,6 +263,11 @@ export async function openRaceTab(page: Page) {
   // three plain buttons — role="tab", not the button element's implicit role.
   await page.getByRole('tab', { name: /^race$/i }).click()
   await expect(page.getByRole('group', { name: 'Race-day plan' })).toBeVisible()
+  // …and wait for the plan's DATA, not just its frame: the headline once the
+  // projection exists, or the planner's own words for why there is none
+  await expect(
+    page.locator('.plan-headline').or(page.getByText(/no course data yet|pacing model needs/i)).first(),
+  ).toBeVisible()
 }
 
 /**

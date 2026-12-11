@@ -61,6 +61,9 @@ const VIEWS: ViewCheck[] = [
       // the climbs fold starts closed — open it so its width is measured too
       await page.getByRole('group', { name: 'Climbs' }).getByRole('button', { name: 'Climbs' }).click()
       await expect(page.getByText(/climb readiness — you vs/i)).toBeVisible()
+      // …and every station opened: the detail rows are the widest content
+      await page.getByRole('button', { name: 'open all' }).click()
+      await expect(page.locator('.station-more').first()).toBeVisible()
     },
   },
   {
