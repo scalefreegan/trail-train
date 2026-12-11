@@ -1,7 +1,7 @@
 <h1 align="center">Trail Train</h1>
 
-<p align="center"><b>A local ultra-training dashboard that plots your Strava and Oura data against a race plan.</b></p>
-<p align="center">A headless Claude Code agent reads every snapshot and acts as your coach. Formerly <i>Trail Train</i>.</p>
+<p align="center"><b>A local ultra-training dashboard that turns your Strava and Oura data into one call for today and a full plan for race day.</b></p>
+<p align="center">A headless Claude Code agent reads every snapshot and acts as your coach.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="React 19">
@@ -19,41 +19,85 @@
 
 ## Features
 
+Every screen opens on its answer in one sentence. The numbers, the reasoning and the settings behind it sit one click down, so nothing is hidden and nothing is in the way. The screenshots show an invented race, the fixture the test suite runs on.
+
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/race-view.png" alt="The race ribbon with the course elevation profile above eight load and recovery vitals" width="100%">
-      <br><sub><i>Race countdown, course profile and vitals.</i></sub>
-      <h3>A race is a folder</h3>
-      <p>Everything race-specific (name, date, aid chart, cutoffs, climbs, crew rules, fueling) lives in <code>races/&lt;slug&gt;/</code>, and the countdown, course profile and coach prompts follow it. Vitals show load and recovery from Strava and Oura, each with a 30-day sparkline.</p>
+      <img src="docs/screenshots/today.png" alt="The today view: a one-line call from the coach, the week ahead day by day, and three cards for the last seven days, training load and recovery" width="100%">
+      <br><sub><i>Today: the call, the week ahead and where you stand.</i></sub>
+      <h3>One call for today</h3>
+      <p>The app opens on what to do today and whether the week is on plan, written by the coach from your latest data. Below it are the next seven days and three cards for volume, load and recovery. The coach's reasoning is one button away.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/trajectory.png" alt="Cumulative distance, actual against plan, over a 12-week block" width="100%">
-      <br><sub><i>Cumulative distance across the block, actual against plan.</i></sub>
-      <h3>Actual vs plan</h3>
-      <p>Expected, actual, delta and projected-this-week sit above a cumulative chart of the block, switchable between distance and vert and between cumulative and weekly.</p>
+      <img src="docs/screenshots/trends.png" alt="The trends view: seven-day distance, vert and acute to chronic load, then readiness, HRV, resting heart rate and sleep, each with a 30-day sparkline" width="100%">
+      <br><sub><i>Trends: load and recovery over 30 days.</i></sub>
+      <h3>Load and recovery trends</h3>
+      <p>Seven-day distance and vert, acute to chronic load, readiness, HRV, resting heart rate and sleep, each with a 30-day sparkline and a plain-language verdict. A chart of the block shows actual against plan, by distance or vert, cumulative or weekly.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/race-planner.png" alt="The race planner with best, expected and worst finish times over the elevation and pace profile" width="100%">
-      <br><sub><i>Best, expected and worst finish over the course.</i></sub>
-      <h3>Race-week pacing</h3>
-      <p>A pacing model with an altitude and acclimation curve projects best, expected and worst ETAs for every aid station, with knobs for fatigue, hold-back, stops and a goal time.</p>
+      <img src="docs/screenshots/race-plan.png" alt="The race tab: an expected finish time with its range, cards for the goal, the tightest cutoff and the night, and the course elevation and pace profile" width="100%">
+      <br><sub><i>Race: expected finish, goal, tightest cutoff and night.</i></sub>
+      <h3>A finish time with a range</h3>
+      <p>A pacing model fitted to your own runs projects an expected finish with a best and worst case. Three cards answer the questions that matter: how your goal compares, which cutoff is tightest, and how long you run in the dark. Sliders for fatigue, hold-back, altitude and stops are behind <b>adjust</b>.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/crew-sheet.png" alt="The printer-friendly crew sheet with a station table of ETAs, cutoffs and access" width="100%">
+      <img src="docs/screenshots/stations.png" alt="The station table: one line per aid station with ETA, range, stop, fuel and cutoff margin, and one station opened to show its split, cutoff and fuel" width="100%">
+      <br><sub><i>One line per aid station; open one for the rest.</i></sub>
+      <h3>Every aid station on one line</h3>
+      <p>ETA with its range, planned stop, fuel to carry and cutoff margin for each station. Open a station for its notes, the split into it, an editable stop time, the fuel for the leg and the crew drive.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/model-check.png" alt="The model check: four one-line verdicts on the goal, the model fit, altitude and the inputs, with the altitude explanation opened" width="100%">
+      <br><sub><i>The model check, with one verdict opened.</i></sub>
+      <h3>A model that shows its work</h3>
+      <p>Four verdicts say whether to trust the projection: how the goal sits in the range, how the model back-tests against your long runs, what altitude and acclimation add, and whether the inputs are current. Each opens to the evidence.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/fuel-plan.png" alt="The fuel tab: carbs and fluid per hour as a headline, six section buttons, and a table of legs with one opened to show what to eat and drink" width="100%">
+      <br><sub><i>Fuel: the hourly targets, then leg by leg.</i></sub>
+      <h3>A fuel plan you can read</h3>
+      <p>Carbs and fluid per hour as one sentence, then one line per leg with what to carry. The plan is split into six sections shown one at a time: race day, caffeine, before, drop bags, if it goes wrong, and after. Each card keeps its reasoning behind a <b>why</b>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/caffeine.png" alt="The caffeine section: a chart of caffeine on board across the race with each dose numbered, against the darkness and heat windows" width="100%">
+      <br><sub><i>Caffeine on board, dose by dose, through the night.</i></sub>
+      <h3>Caffeine timed for the night</h3>
+      <p>Caffeinated gels are held until dark, spaced apart, and charted against your body weight, the hours of darkness and the heat of the day. The full dose list says when, where and from which bag.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/crew-sheet.png" alt="The printer-friendly crew sheet: a table of stations with best, expected and worst ETAs, cutoffs, stops, access and GPS" width="100%">
       <br><sub><i>The crew sheet: ETAs, cutoffs and access for every station.</i></sub>
-      <h3>Crew page</h3>
-      <p>A light, printer-friendly handout with ETAs, cutoffs, stops, access, drive times and GPS for each aid station. The planner also exports an offline single-file crew page.</p>
+      <h3>Crew sheet</h3>
+      <p>A light, printer-friendly handout with ETAs, cutoffs, stops, access, drive times and GPS for each aid station. The planner also exports a single-file crew page that works with no signal.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/coach.png" alt="The coach rail with computed flags and a short chat exchange" width="100%">
-      <br><sub><i>The coach rail, mid-conversation.</i></sub>
+      <img src="docs/screenshots/training-plan.png" alt="The training tab's plan: the next 14 calendar days above six weeks of plan blocks, each with a key session and distance and vert targets" width="100%">
+      <br><sub><i>Training: your calendar and the six weeks ahead.</i></sub>
+      <h3>A plan that knows your calendar</h3>
+      <p>The next 14 days from Google Calendar, with travel and family days marked, sit above the coach's six-week plan and its key sessions. The same tab holds the course profile with the race countdown and a log of every run.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/settings.png" alt="The settings page on its connections tab, showing Strava and Oura as connected with their last sync and what each holds" width="100%">
+      <br><sub><i>Settings: every data source and when it last synced.</i></sub>
+      <h3>Settings and connections</h3>
+      <p>One page for what the coach knows about you: athlete numbers, goals, coach notes, calendars, and the connections to Strava, Oura, Google Calendar and Claude, each with its last sync and setup steps.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/coach.png" alt="The coach rail: flags computed locally, a readout with watch-outs and recommendations, and a chat box with suggested questions" width="100%">
+      <br><sub><i>The coach rail: flags, readout and chat.</i></sub>
       <h3>Headless Claude coach</h3>
-      <p>Deterministic flags, a structured readout and chat come from <code>claude -p</code> on your existing subscription, with no API key. The coach sees the same snapshots as the dashboard.</p>
+      <p>Flags computed locally, a structured readout and chat come from <code>claude -p</code> on your existing subscription, with no API key. The coach sees the same snapshots as the dashboard, and on race week the plan on your screen.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/race-day-phone.png" alt="The phone race-day view showing the next station, ETA range and pick-up list" width="100%">
@@ -65,23 +109,24 @@
 </table>
 
 - **Local and personal.** Runs on your laptop; your Strava and Oura snapshots and OAuth tokens never enter git.
+- **A race is a folder.** Everything race-specific (name, date, aid chart, cutoffs, climbs, crew rules, fueling, colour theme) lives in `races/<slug>/`. Switch races from the top bar and the whole app follows.
 - **Generic mode.** With no active race the race panels hide and training is driven by `config/goals.json` (event class, horizon, phase, volume band) instead of a fixed countdown. Finished races are archived in place and stay readable.
 - **Live data.** Strava, Oura and Google Calendar sync, with a one-click resync that streams progress.
-- **Race-week tooling.** Fuel plan, tune-up (B) races and live tracking alongside the pacing, crew and phone views above.
+- **Miles or kilometres.** One toggle in the top bar switches every figure.
+- **Race-week tooling.** Tune-up (B) races and live tracking alongside the pacing, fuel, crew and phone views above.
 
 ## How it works
 
-A single integrated ops surface (pre-dawn dark theme, headlamp-amber accent) rather than a sectioned scroll:
+A top bar and four tabs, each built answer first:
 
-- **Command bar**: block week, race countdown, streaming resync status and the imperial/metric toggle, pinned on top.
-- **Race ribbon**: countdown plus the course elevation profile with aid stations. Hidden in generic mode.
-- **Vitals**: 7d distance/vert, acute:chronic load, block-vs-plan, readiness, HRV, RHR and sleep, each with a 30-day sparkline and trend delta, plus last night's sleep stages.
-- **Trajectory**: cumulative actual-vs-plan chart for the block, with projection.
-- **The road ahead**: next 14 calendar days (Google Calendar, classified) fused with the agent's next-6-weeks `plan_blocks` and key sessions.
-- **The log**: every Strava run, clickable and paginated. An **other** tab lists non-run activities, visible to you and the coach but never counted in vitals, trajectory or pacing.
-- **The coach**: a sticky rail with deterministic flags (acute:chronic load, HRV trend, RHR drift, sleep debt, block delta), the readout from a headless `claude -p` session, and the chat.
+- **Top bar**: the race switcher, the tabs, block week and race countdown, time since the last sync, the coach toggle, the mi/km toggle, resync and settings.
+- **Today**: the coach's call for the day, the week ahead, and where you stand on volume, load and recovery. **Trends** opens from here.
+- **Training**: the course (countdown and elevation profile with aid stations), the plan (14 calendar days and the agent's six weeks of `plan_blocks`), and the run log. An **other** tab in the log lists non-run activities, visible to you and the coach but never counted in load, trajectory or pacing. The course is hidden in generic mode.
+- **Race**: the projected finish, the station table, the model check and the climbs.
+- **Fuel**: hourly targets and the leg-by-leg plan, with caffeine, pre-race, drop bags, troubleshooting and recovery as separate sections.
+- **The coach**: a rail with deterministic flags (acute:chronic load, HRV trend, RHR drift, sleep debt, block delta), the readout from a headless `claude -p` session, and the chat.
 
-Data flows in through `npm run sync:*` scripts that write snapshots to `web/public/`; `npm run coach` computes facts from them and prompts Claude with the full context. Set in Bricolage Grotesque, Archivo and Spline Sans Mono.
+Data flows in through `npm run sync:*` scripts that write snapshots to `web/public/`; `npm run coach` computes facts from them and prompts Claude with the full context. The pre-dawn dark theme takes its accent from the race (the screenshots use the `alpine` preset). Set in Bricolage Grotesque, Archivo and Spline Sans Mono.
 
 ## Get started
 
@@ -655,9 +700,9 @@ profile in `race.json`. Skip with `--no-weather` if you ever need to.
 
 ## Live resync
 
-The masthead **resync all** button POSTs to `/api/refresh`, which runs the
+The top bar's **resync** button POSTs to `/api/refresh`, which runs the
 sync scripts sequentially and streams progress via SSE. The chat input in
-§ IV / The Coach hits `/api/chat`, which spawns a fresh `claude -p` for each
+the coach rail hits `/api/chat`, which spawns a fresh `claude -p` for each
 turn with the full conversation history + the latest snapshots in scope.
 Both endpoints are dev-only Vite middleware.
 
