@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useMeasuredWidth, useRefresh, useUnits } from "../data";
 import { SectionTag } from "../atoms";
 import { useRacePlan } from "./useRacePlan";
@@ -8,6 +8,7 @@ import { fmtElapsed, raceClockH } from "./pacing";
 import { raceLocalParts, raceWeekLabels } from "./clock";
 import { raceWeekProse } from "./raceWeek";
 import { useRunCourseAgain } from "./runCourseAgain";
+import { asSentence, fuelBatches, gelWords, preloadWords, resolveBatch, type FuelBatchId } from "./fuelBatches";
 
 /* ------------------------------------------------------------------ */
 /*  Nutrition plan — the whole intake picture in one place: race week, */
@@ -26,6 +27,9 @@ const BAND_TINT = "rgba(143, 212, 154, 0.12)";
 
 /* ---- small presentational pieces ---- */
 
+/** What to do, with the reasoning one click down. Every card on this page
+    used to print its "why" paragraph in full; read together they were most of
+    the page's words. The paragraph is still here, closed until asked for. */
 function Card({ title, meta, accent, children, why }: {
   title: string;
   meta?: string;
@@ -33,6 +37,8 @@ function Card({ title, meta, accent, children, why }: {
   children: React.ReactNode;
   why: { label: string; body: string };
 }) {
+  const [open, setOpen] = useState(false);
+  const whyId = useId();
   return (
     <div
       className="panel"
@@ -46,13 +52,38 @@ function Card({ title, meta, accent, children, why }: {
         <span style={{ fontSize: 14, fontWeight: 600, color: "var(--mist)" }}>{title}</span>
         {meta && <span className="eyebrow numerals" style={{ fontSize: 9, whiteSpace: "nowrap" }}>{meta}</span>}
       </div>
-      <div style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--mist-dim)", display: "flex", flexDirection: "column", gap: 5 }}>
+      <div style={{ fontSize: 13, lineHeight: 1.6, color: "var(--mist-dim)", display: "flex", flexDirection: "column", gap: 5 }}>
         {children}
       </div>
-      <div style={{ borderTop: "1px dashed var(--edge-bright)", paddingTop: 8, marginTop: "auto" }}>
-        <span className="eyebrow" style={{ fontSize: 8, color: "var(--lamp-deep)", display: "block", marginBottom: 3 }}>{why.label}</span>
-        <span style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--mist-mute)" }}>{why.body}</span>
+      <div style={{ marginTop: "auto" }}>
+        {/* named for its card: several cards share the label "why" */}
+        <button type="button" className="why-toggle" aria-label={`${why.label}: ${title}`}
+          aria-expanded={open} aria-controls={open ? whyId : undefined}
+          onClick={() => setOpen((v) => !v)}>
+          <span aria-hidden className="station-mark">{open ? "−" : "+"}</span>
+          {why.label}
+        </button>
+        {open && (
+          <div id={whyId} style={{ fontSize: 12.5, lineHeight: 1.55, color: "var(--mist-dim)", marginTop: 6 }}>{why.body}</div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** A block of supporting detail behind one line: the dose list, how to read
+    the chart, where the numbers come from. */
+function More({ label, children, defaultOpen = false }: { label: string; children: React.ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const id = useId();
+  return (
+    <div style={{ marginTop: 10 }}>
+      <button type="button" className="why-toggle" aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={() => setOpen((v) => !v)}>
+        <span aria-hidden className="station-mark">{open ? "−" : "+"}</span>
+        {label}
+      </button>
+      {open && <div id={id} style={{ marginTop: 8 }}>{children}</div>}
     </div>
   );
 }
@@ -80,17 +111,6 @@ const B = ({ children }: { children: React.ReactNode }) => (
 const N = ({ children }: { children: React.ReactNode }) => (
   <span className="numerals" style={{ color: "var(--mist)" }}>{children}</span>
 );
-
-function Vital({ k, v, unit, accent }: { k: string; v: string; unit?: string; accent?: string }) {
-  return (
-    <div style={{ background: "var(--panel)", padding: "9px 13px" }}>
-      <span className="eyebrow" style={{ fontSize: 8, display: "block" }}>{k}</span>
-      <span className="numerals" style={{ fontSize: 17, color: accent ?? "var(--mist)", display: "block", marginTop: 2 }}>
-        {v}{unit && <span style={{ fontSize: 10.5, color: "var(--mist-dim)" }}> {unit}</span>}
-      </span>
-    </div>
-  );
-}
 
 /* ---- caffeine body-load chart ---- */
 
@@ -259,67 +279,92 @@ function CaffeineChart({ caf, clock, finishH, heat, night, kg }: {
 
 /* ---- leg table ---- */
 
-function LegRow({ seg, caf, clock, last, show }: {
-  seg: FuelSegment; caf: number; clock: (elapsedH: number) => string; last: boolean;
-  /** which of this row's optional cells the race carries */
+/** One leg, one line: where you leave from, when, and the three numbers
+    you pack to. The rest of what the old ten-column table printed (bloks,
+    tabs, fill code, pre-load, the route through unsupplied stations) opens
+    under the row as sentences. */
+function LegRow({ seg, caf, clock, first, show, open, onToggle }: {
+  seg: FuelSegment; caf: number; clock: (elapsedH: number) => string; first: boolean;
+  /** which of this row's optional facts the race carries */
   show: { caf: boolean; heat: boolean; night: boolean };
+  open: boolean; onToggle: () => void;
 }) {
+  const moreId = useId();
   const flags: Array<[string, string]> = [];
   if (show.heat && seg.heat) flags.push(["heat", "var(--ember)"]);
   if (show.night && seg.night) flags.push(["night", "var(--creek)"]);
   if (seg.long_carry) flags.push(["long", "var(--mist-mute)"]);
-  const cell: React.CSSProperties = {
-    padding: "7px 9px", textAlign: "right", fontSize: 11.5,
-    borderBottom: last ? "none" : "1px solid var(--edge)", whiteSpace: "nowrap",
-  };
+  const cafHere = show.caf ? caf : 0;
+  // the caffeine schedule is placed by darkness, not by carb demand, so a
+  // dose can land on a leg whose carb target rounds to fewer gels than the
+  // doses it carries — gelWords says so rather than "0 gels, 1 caffeinated"
+  const gels = gelWords(seg.gels, cafHere);
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const extras = [
+    seg.bloks > 0 ? count(seg.bloks, "blok pack") : "",
+    seg.salt_tabs > 0 ? count(seg.salt_tabs, "salt tab") : "",
+  ].filter(Boolean);
   return (
-    <>
-      <div style={{ ...cell, textAlign: "left", whiteSpace: "normal" }}>
-        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--mist)" }}>{seg.from} → {seg.to}</span>
-        <span className="numerals" style={{ display: "block", fontSize: 9.5, color: "var(--mist-mute)", marginTop: 1 }}>
-          {clock(seg.departH)} → {clock(seg.arriveH)}
-          {seg.via.length > 0 && ` · thru ${seg.via.join(", ")}`}
-          {seg.water_note && ` · ${seg.water_note}`}
+    <div className="leg-row" style={{ borderTop: first ? "none" : "1px solid var(--edge)" }}>
+      <div className="leg-grid">
+        <button type="button" className="station-name" aria-expanded={open} aria-controls={open ? moreId : undefined} onClick={onToggle}>
+          <span aria-hidden className="station-mark">{open ? "−" : "+"}</span>
+          <span className="station-title">{seg.from}</span>
+          <span style={{ fontSize: 13, color: "var(--mist-mute)" }}>to {seg.to}</span>
+          {/* on the name, not only in the gels cell: that column goes on a
+              narrow phone, and the legend under the table still points here */}
+          {gels.over && <span style={{ color: "var(--ember)", fontWeight: 700 }} title="more caffeinated gels than the carb plan asks gels for">*</span>}
+          {flags.map(([f, c]) => (
+            <span key={f} className="eyebrow" style={{ fontSize: 8, color: c, border: `1px solid ${c}`, padding: "1px 4px" }}>{f}</span>
+          ))}
+        </button>
+        <span className="numerals col-when" style={{ fontSize: 12, color: "var(--mist-dim)", whiteSpace: "nowrap" }}>
+          {clock(seg.departH)} · {fmtCarry(seg.carryH)}
         </span>
-        {flags.length > 0 && (
-          <span style={{ display: "inline-flex", gap: 4, marginTop: 3 }}>
-            {flags.map(([f, c]) => (
-              <span key={f} className="eyebrow" style={{ fontSize: 7.5, color: c, border: `1px solid ${c}`, padding: "0 4px" }}>{f}</span>
-            ))}
-          </span>
-        )}
+        <span className="numerals" style={{ fontSize: 12.5, textAlign: "right", whiteSpace: "nowrap" }}>{seg.carb_g} g</span>
+        <span className="numerals" style={{ fontSize: 12.5, textAlign: "right", whiteSpace: "nowrap", color: seg.extra_fill ? "var(--ember)" : undefined }}>
+          {(seg.fluid_ml / 1000).toFixed(1)} L
+        </span>
+        <span className="numerals col-gels" style={{ fontSize: 12.5, textAlign: "right", whiteSpace: "nowrap" }}>
+          {Math.max(seg.gels, cafHere) || <span style={{ color: "var(--mist-mute)" }}>—</span>}
+          {cafHere > 0 && (
+            <span style={{ color: gels.over ? "var(--ember)" : "var(--lamp)", marginLeft: 6 }}
+              title={`${cafHere} of them caffeinated`}>
+              ({cafHere} caf)
+            </span>
+          )}
+        </span>
       </div>
-      <div className="numerals" style={cell}>{fmtCarry(seg.carryH)}</div>
-      <div className="numerals" style={cell}>{seg.carb_g} g</div>
-      <div className="numerals" style={cell}>{seg.gels || <span style={{ color: "var(--mist-mute)" }}>—</span>}</div>
-      {/* the caffeine schedule is placed by darkness, not by carb demand, so a
-          dose can land on a leg whose carb target rounds to fewer gels than the
-          doses it carries. Say so rather than rendering "— gels, 1 caf". */}
-      {show.caf && (
-      <div
-        className="numerals"
-        title={caf > seg.gels
-          ? `${caf} caffeinated gel${caf > 1 ? "s" : ""} on a leg the fuel model only asks ${seg.gels} gel${seg.gels === 1 ? "" : "s"} for — you carry ${caf}, and the extra ${(caf - seg.gels) * 25} g of carbs rides along above target.`
-          : undefined}
-        style={{
-          ...cell,
-          color: caf > seg.gels ? "var(--ember)" : caf > 0 ? "var(--lamp)" : "var(--mist-mute)",
-          fontWeight: caf > 0 ? 600 : 400,
-        }}
-      >
-        {caf || "—"}{caf > seg.gels && "*"}
-      </div>
+      {open && (
+        <div id={moreId} className="station-more">
+          <p className="station-note" style={{ color: "var(--mist)" }}>
+            Leave {seg.from} at <span className="numerals">{clock(seg.departH)}</span>, reach {seg.to} at{" "}
+            <span className="numerals">{clock(seg.arriveH)}</span>: a {fmtCarry(seg.carryH)} carry
+            {seg.via.length > 0 && <>, through {seg.via.join(", ")} with no resupply</>}
+            {seg.water_note && <> ({seg.water_note})</>}.
+          </p>
+          <p className="station-note">
+            <B>Eat:</B> {seg.carb_g} g of carbohydrate, about {seg.liquid_carb_g} g of it from the drink. Carry {gels.text}
+            {extras.length > 0 && <>, {extras.join(" and ")}</>}.
+            {gels.over && (
+              <span style={{ color: "var(--ember)" }}>
+                {" "}The carb plan asks this leg for {seg.gels === 0 ? "no gels" : `only ${count(seg.gels, "gel")}`}; the caffeine is
+                scheduled by darkness, not carb demand, so the leg runs about {(cafHere - seg.gels) * 25} g over its carb target.
+              </span>
+            )}
+            {asSentence(seg.supplement) && <> {asSentence(seg.supplement)}</>}
+          </p>
+          <p className="station-note">
+            <B>Drink:</B> {(seg.fluid_ml / 1000).toFixed(1)} L
+            {show.heat && seg.heat && ", heat-adjusted"}.
+            {" "}Fill <span className="numerals" style={{ color: "var(--mist)" }}>{seg.fill}</span> (M is a flask of mix, W a flask of plain water)
+            {seg.extra_fill && <span style={{ color: "var(--ember)" }}>, one more flask than usual</span>}.
+            {seg.preloads.map((p, i) => <span key={i}> {preloadWords(p)}</span>)}
+            {seg.ration && <span style={{ color: "var(--ember)" }}> Ration: this leg needs more than the flasks plus the pre-load can hold.</span>}
+          </p>
+        </div>
       )}
-      <div className="numerals" style={cell}>{seg.bloks || <span style={{ color: "var(--mist-mute)" }}>—</span>}</div>
-      <div className="numerals" style={cell}>{seg.salt_tabs || <span style={{ color: "var(--mist-mute)" }}>—</span>}</div>
-      <div className="numerals" style={cell}>{(seg.fluid_ml / 1000).toFixed(1)} L</div>
-      <div className="numerals" style={cell}>{seg.fill}</div>
-      <div className="numerals" style={cell}>
-        {seg.preloads.length
-          ? seg.preloads.map((p) => `${p.ml}`).join(" + ")
-          : <span style={{ color: "var(--mist-mute)" }}>—</span>}
-      </div>
-    </>
+    </div>
   );
 }
 
@@ -343,6 +388,13 @@ export function NutritionPlan() {
   // to runCourseAgain.ts's resultStore on the fresh mount App.tsx's
   // `key={`fuel-${key}`}` produces for it.
   const courseBuild = useRunCourseAgain(raceConfig.slug, reload);
+  // one batch on screen at a time (fuelBatches.ts); which exist depends on
+  // the race, so a remembered choice is resolved against this race's list
+  const batches = fuelBatches({ night: features.night, dropBags: panels.drop_bag_card });
+  const [wanted, setWanted] = useState<FuelBatchId>("race");
+  const batch = resolveBatch(batches, wanted);
+  const [openLegs, setOpenLegs] = useState<Set<number>>(() => new Set());
+  const batchRegionId = useId();
   const cfg = nutrition.caffeine;
   // body mass comes from the athlete profile, not the race folder (tt-yib.9)
   const bodyKg = physiology.body_kg;
@@ -438,13 +490,16 @@ export function NutritionPlan() {
   const plainGels = Math.max(0, fuelPlan.total_gels - cafGels);
   const goalH = proj.goal_h;
 
-  // the caffeine schedule is placed by nightfall, so a race that finishes in
-  // daylight has no ↳ caf column to fill — drop it rather than print a column
-  // of dashes, and let the grid narrow by one
-  const colHead = ["leg", "carry", "carb", "gels", ...(features.night ? ["↳ caf"] : []),
-    "bloks", "tabs", "fluid", "fill", "pre-load"];
-  const gridCols = `minmax(190px, 1.6fr) repeat(${colHead.length - 1}, minmax(52px, auto))`;
   const legShow = { caf: features.night, heat: features.heat, night: features.night };
+  const firstRate = nutrition.phases[0].carb_g_hr;
+  const lastRate = nutrition.phases[nutrition.phases.length - 1].carb_g_hr;
+  const allLegsOpen = fuelPlan.segments.length > 0 && fuelPlan.segments.every((_, i) => openLegs.has(i));
+  const batchLabel = batches.find((b) => b.id === batch)?.label ?? "";
+  const toggleLeg = (i: number) => setOpenLegs((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(i)) next.add(i);
+    return next;
+  });
 
   return (
     <section>
@@ -475,68 +530,160 @@ export function NutritionPlan() {
         </div>
       )}
 
-      <div className="panel notch" style={{ padding: "18px 20px 16px" }}>
-        <div style={{ fontSize: 13, color: "var(--mist-dim)", lineHeight: 1.6, maxWidth: "68ch" }}>
-          Everything that goes in, from race week to the {week.weekEnd} after. The course side is derived live from the expected
-          projection — move the pacing sliders in the planner and the legs, the drop bags and the caffeine schedule
-          all follow.
-        </div>
+      {/* ---------------- the answer ---------------- */}
+      <div className="plan-lede">
+        <h3 className="plan-headline">
+          {firstRate === lastRate
+            ? <>Eat {firstRate} g of carbs an hour.</>
+            : <>Eat {firstRate} g of carbs an hour early, {lastRate} g late.</>}
+          {" "}Drink {nutrition.fluid_ml_hr} mL an hour.
+        </h3>
+        <p className="plan-sub">
+          {features.night && (cafGels > 0
+            ? <>No caffeine until dark, then {cafGels} caffeinated gel{cafGels === 1 ? "" : "s"} at least {cfg.min_spacing_h} h apart. </>
+            : <>No caffeinated gels fit this race. </>)}
+          Sodium stays at {nutrition.sodium_mg_hr} mg an hour
+          {features.heat && <>, and fluid rises to {nutrition.fluid_ml_hr_heat} mL an hour in the heat</>}.
+          {" "}Planned for the projected {fmtElapsed(finishH)}.
+        </p>
         {/* nutritionSource is "default" both for a plain 404 (no error — the
             file is optional tuning) and for a corrupt/unreadable file with no
             cached copy to fall back to (which DOES set nutritionError, shown
-            separately below) — only speak up here for the silent case, so a
-            real failure doesn't get two overlapping messages. */}
+            with the provenance below) — only speak up here for the silent
+            case, so a real failure doesn't get two overlapping messages. */}
         {nutritionSource === "default" && !nutritionError && (
-          <div style={{ fontSize: 11.5, color: "var(--ember)", lineHeight: 1.5, marginTop: 10 }}>
+          <div style={{ fontSize: 12.5, color: "var(--ember)", lineHeight: 1.5 }}>
             using default fueling constants — races/{raceConfig.slug}/nutrition.json missing
           </div>
         )}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(104px, 1fr))", gap: 1, background: "var(--edge)", border: "1px solid var(--edge)", marginTop: 14 }}>
-          <Vital k="carbs" v={String(Math.round(fuelPlan.total_carb_g))} unit="g" />
-          <Vital k="gels" v={String(fuelPlan.total_gels)} />
-          {features.night && <Vital k="caffeinated" v={String(cafGels)} accent="var(--lamp)" />}
-          <Vital k="blok pks" v={String(fuelPlan.total_bloks)} />
-          <Vital k="salt tabs" v={String(fuelPlan.total_tabs)} />
-          <Vital k="hcf scoops" v={String(fuelPlan.total_hcf_scoops)} />
-          {features.night && (
-            <Vital k="peak caf" v={caf.peak.mg_kg.toFixed(1)} unit="mg/kg" accent={caf.over_band ? "var(--ember)" : "var(--mist)"} />
-          )}
-          <Vital k="body mass" v={String(kg)} unit="kg" />
-        </div>
+        {nutritionError && <div role="alert" style={{ fontSize: 12.5, color: "var(--ember)", lineHeight: 1.5 }}>{nutritionError}</div>}
+        {physiologyError && <div role="alert" style={{ fontSize: 12.5, color: "var(--ember)", lineHeight: 1.5 }}>{physiologyError}</div>}
       </div>
 
-      {/* ---------------- altitude ---------------- */}
-      {/* Verbatim intake prose, not a derived number: v1 models no altitude
-          effect at all (PRD §2), so the honest surface is the coach's own
-          paragraph, shown only for a race whose flag says it applies. */}
-      {features.altitude && raceConfig?.coach_notes?.altitude && (
-        <>
-          <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>coach note</span>}>altitude</SectionTag>
-          <div className="panel" style={{ padding: "14px 16px" }}>
-            <p style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--mist-dim)", margin: 0, maxWidth: "76ch" }}>
-              {raceConfig.coach_notes.altitude}
-            </p>
-          </div>
-        </>
-      )}
+      {/* ---------------- one batch at a time ---------------- */}
+      <div className="fuel-batches" role="group" aria-label="Fuel plan sections">
+        {batches.map((b) => (
+          <button key={b.id} type="button" className={"chip" + (batch === b.id ? " active" : "")}
+            aria-pressed={batch === b.id} aria-controls={batchRegionId} onClick={() => setWanted(b.id)}>
+            {b.label}
+          </button>
+        ))}
+      </div>
 
-      {/* ---------------- read first ---------------- */}
-      <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>before you buy anything</span>}>read first</SectionTag>
+      <div id={batchRegionId} role="region" aria-label={batchLabel}>
+      {/* ---------------- race day ---------------- */}
+      {batch === "race" && (
+        <div className="fuel-batch">
+          <div className="plan-cards" style={{ marginBottom: 0 }}>
+            {/* index in the key: normalizeNutrition sorts phases but never
+                dedupes them, so a hand-edited nutrition.json with two phases
+                sharing an until_h would collide on until_h alone */}
+            {nutrition.phases.map((ph, i) => (
+              <div key={`${ph.until_h}-${i}`} className="plan-card">
+                <div className="eyebrow" style={{ fontSize: 9 }}>{i === 0 ? "start" : `hour ${nutrition.phases[i - 1].until_h}`} to hour {ph.until_h}</div>
+                <div className="plan-card-big">{ph.carb_g_hr} g/hr</div>
+                <div className="plan-card-note">{ph.supplement}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="panel race-table">
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "6px 12px", padding: "10px 18px", borderBottom: "1px solid var(--edge)" }}>
+              <span style={{ fontSize: 12.5, color: "var(--mist-mute)" }}>Open a leg for what to carry and how to fill the flasks.</span>
+              <button type="button" className="chip" onClick={() => setOpenLegs(allLegsOpen ? new Set() : new Set(fuelPlan.segments.map((_, i) => i)))}
+                style={{ fontSize: 9, minHeight: 30, padding: "0 10px" }}>
+                {allLegsOpen ? "close all" : "open all"}
+              </button>
+            </div>
+            <div className="leg-grid" style={{ paddingTop: 9, paddingBottom: 9, borderBottom: "1px solid var(--edge-bright)" }}>
+              <span className="eyebrow" style={{ fontSize: 8.5 }}>leaving</span>
+              <span className="eyebrow col-when" style={{ fontSize: 8.5 }}>when · carry</span>
+              <span className="eyebrow" style={{ fontSize: 8.5, textAlign: "right" }}>carbs</span>
+              <span className="eyebrow" style={{ fontSize: 8.5, textAlign: "right" }}>fluid</span>
+              <span className="eyebrow col-gels" style={{ fontSize: 8.5, textAlign: "right" }}>gels</span>
+            </div>
+            {fuelPlan.segments.map((seg, i) => (
+              <LegRow
+                key={`${seg.from}-${seg.to}-${i}`}
+                seg={seg}
+                caf={caf.perSegment[i] ?? 0}
+                clock={clock}
+                first={i === 0}
+                show={legShow}
+                open={openLegs.has(i)}
+                onToggle={() => toggleLeg(i)}
+              />
+            ))}
+            <div style={{ padding: "12px 18px", borderTop: "1px solid var(--edge-bright)", fontSize: 13, lineHeight: 1.55, color: "var(--mist-dim)" }}>
+              Whole race: about <N>{(fuelPlan.total_carb_g / 1000).toFixed(1)} kg</N> of carbohydrate, <N>{fuelPlan.total_gels}</N> gels
+              {features.night && <> (<span style={{ color: "var(--lamp)" }}>{cafGels} caffeinated</span>)</>},{" "}
+              <N>{fuelPlan.total_bloks}</N> blok packs, <N>{fuelPlan.total_tabs}</N> salt tabs, <N>{fuelPlan.total_hcf_scoops}</N> scoops of mix.
+              {features.night && fuelPlan.segments.some((sg, i) => (caf.perSegment[i] ?? 0) > sg.gels) && (
+                <span style={{ color: "var(--ember)" }}>
+                  {" "}A <B>*</B> marks a leg carrying more caffeinated gels than the carb plan asks gels for; open it for what that means.
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <span className="eyebrow fuel-sub">the rules behind the legs</span>
       <Cards>
-        {features.night && (
         <Card
-          title="Check the Tailwind flavor"
-          accent="lamp"
+          title="Carbs taper down"
+          meta={`${nutrition.phases[0].carb_g_hr} → ${nutrition.phases[nutrition.phases.length - 1].carb_g_hr} g/hr`}
           why={{
-            label: "why it matters",
-            body: `The plan fills ${fuelPlan.total_hcf_scoops} mix flasks across the race. A caffeinated flavor at ~35 mg per scoop would add roughly ${Math.round(fuelPlan.total_hcf_scoops * 35)} mg of untracked caffeine on top of the ${caf.gel_mg_total} mg from gels — enough on its own to push peak load past the ceiling this page is built around.`,
+            label: "why it falls",
+            body: `Gut absorption degrades over a long race and your ability to hold a plan degrades faster. The taper is realism, not surrender — a paper target of ${nutrition.phases[0].carb_g_hr} g/hr at hour 28 just becomes uneaten gels in a pocket. The ${nutrition.carb_cap_over_h} h cap exists for the same reason: nobody holds target through a four-hour climb.`,
           }}
         >
-          <Li>Confirm the mix is a <B>non-caffeinated</B> flavor.</Li>
-          <Li>Nothing else in this plan assumes caffeine from the drink.</Li>
+          {/* index in the key: normalizeNutrition sorts phases but never dedupes
+              them, so a hand-edited nutrition.json with two phases sharing an
+              until_h would collide on until_h alone */}
+          {nutrition.phases.map((p, i) => (
+            <Li key={`${p.until_h}-${i}`}>
+              <N>{p.carb_g_hr} g/hr</N> {i === 0 ? "to" : "→"} hour {p.until_h}
+              <span style={{ color: "var(--mist-mute)" }}> · {p.supplement}</span>
+            </Li>
+          ))}
+          <Li>Carries over <N>{nutrition.carb_cap_over_h} h</N> capped at <N>{nutrition.carb_cap_g_hr} g/hr</N>.</Li>
         </Card>
-        )}
+        <Card
+          title="Sodium holds flat"
+          meta={`${nutrition.sodium_mg_hr} mg/hr`}
+          why={{
+            label: "why it doesn't taper",
+            body: "Sweat sodium concentration doesn't fall as the race goes on the way appetite does, and the back half runs through a second hot afternoon. Tab counts climb late because the mix volume you are actually drinking falls while the losses don't.",
+          }}
+        >
+          <Li>Mix carries <N>{nutrition.flask_sodium_mg} mg</N> per flask.</Li>
+          <Li>Tabs at <N>{nutrition.salt_tab_mg} mg</N> each make up the gap.</Li>
+          <Li>Drink alone leaves <N>{Math.round(fuelPlan.sodium_gap_mg_hr)} mg/hr</N> uncovered.</Li>
+        </Card>
+        <Card
+          title={features.heat ? "Fluid follows heat" : "Fluid"}
+          meta={features.heat ? `${nutrition.fluid_ml_hr} → ${nutrition.fluid_ml_hr_heat} mL/hr` : `${nutrition.fluid_ml_hr} mL/hr`}
+          why={{
+            label: "why the pre-load column",
+            body: "Several legs demand more fluid than your flasks hold. Rather than carry another flask for a 200 mL overage, you drink the difference at the aid station before leaving — so a pre-load figure is already drunk, not carried.",
+          }}
+        >
+          {/* fluid_ml_hr_heat is a window this race may not have — a cool
+              mountain 50k would be quoting a rate that never applies */}
+          {features.heat && (
+            <Li><N>{nutrition.fluid_ml_hr_heat} mL/hr</N> inside the {nutrition.heat_window.start}–{nutrition.heat_window.end} heat window.</Li>
+          )}
+          <Li><N>{nutrition.fluid_ml_hr} mL/hr</N>{features.heat ? " outside it" : " through the race"}.</Li>
+          <Li>Fill codes: <N>M</N> = mix, <N>W</N> = plain water.</Li>
+        </Card>
+      </Cards>
 
+
+          </div>
+
+          <div>
+            <span className="eyebrow fuel-sub">worth knowing</span>
+            <Cards>
         <Card
           title="The clock follows the projection"
           accent="ember"
@@ -570,37 +717,64 @@ export function NutritionPlan() {
           <Li>{fuelPlan.segments.filter((s) => s.heat).length} of {fuelPlan.segments.length} legs carry the heat flag.</Li>
         </Card>
         )}
-      </Cards>
+            </Cards>
+            {/* Verbatim intake prose, not a derived number: the coach's own
+                paragraph, shown only for a race whose flag says it applies. */}
+            {features.altitude && raceConfig?.coach_notes?.altitude && (
+              <More label="altitude: the coach's note for this course">
+                <div className="panel" style={{ padding: "14px 16px" }}>
+            <p style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--mist-dim)", margin: 0, maxWidth: "76ch" }}>
+              {raceConfig.coach_notes.altitude}
+            </p>
+                </div>
+              </More>
+            )}
+            <More label="why carry times add up to more than the race">
+              <p className="station-note">
+                Carry times sum to more than moving time because stops at crew-only points fall inside a leg rather than ending it.
+              </p>
+            </More>
+          </div>
+        </div>
+      )}
 
       {/* ---------------- caffeine ---------------- */}
-      {/* Every dose in this section is anchored to darkness — the schedule,
+      {/* Every dose in this batch is anchored to darkness — the schedule,
           the body-load curve and all four cards. A race that finishes in
-          daylight has nothing to anchor them to, so the section goes rather
-          than degrading into a chart of one morning coffee. */}
-      {features.night && (
-        <>
-      <SectionTag right={
-        <span className="eyebrow numerals" style={{ fontSize: 9, color: caf.over_band ? "var(--ember)" : "var(--mist-mute)" }}>
-          {cafGels} gels · {caf.gel_mg_total} mg · peak {caf.peak.mg_kg.toFixed(1)} mg/kg
-        </span>
-      }>
-        caffeine load
-      </SectionTag>
-
+          daylight has nothing to anchor them to, so the batch is not offered
+          (fuelBatches) rather than degrading into a chart of one morning
+          coffee. */}
+      {batch === "caffeine" && (
+        <div className="fuel-batch">
+          <p className="fuel-lead">
+            {cafGels > 0
+              ? <>{cafGels} caffeinated gel{cafGels === 1 ? "" : "s"}, the first at {clock(caf.doses[0].h)}{cafGels > 1 && <>, the last at {clock(caf.doses[cafGels - 1].h)}</>}. </>
+              : <>No caffeinated gels are scheduled. </>}
+            Peak load <span style={{ color: caf.over_band ? "var(--ember)" : undefined }}>{caf.peak.mg_kg.toFixed(1)} mg/kg</span> at {clock(caf.peak.h)}.
+          </p>
+          {(caf.over_band || caf.note) && (
+            <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+          {caf.over_band && <span style={{ color: "var(--ember)" }}> Peak load is above the band — reduce <code>caffeine.gels</code>.</span>}
+          {caf.note && <span style={{ color: "var(--lamp)" }}> {caf.note}</span>}
+            </div>
+          )}
+          <div>
       <div className="panel" style={{ padding: "14px 16px 12px" }}>
         <CaffeineChart caf={caf} clock={clock} finishH={finishH} heat={heat} night={night} kg={kg} />
-        <div style={{ fontSize: 11.5, color: "var(--mist-mute)", lineHeight: 1.55, marginTop: 10, maxWidth: "76ch" }}>
+        <More label="how to read this chart">
+        <div style={{ fontSize: 12.5, color: "var(--mist-dim)", lineHeight: 1.55, maxWidth: "76ch" }}>
           Single-compartment decay at a {cfg.half_life_h} h half-life against {kg} kg, including the {cfg.pre_race_mg} mg
           race-morning coffee and {cfg.cola_cups} aid-station colas at {cfg.cola_mg} mg each. The shaded band is{" "}
           {cfg.band_lo_mg_kg}–{cfg.band_hi_mg_kg} mg/kg ({Math.round(caf.band.lo_mg)}–{Math.round(caf.band.hi_mg)} mg):
           below it caffeine does nothing, above it the dose–response curve is flat and only the side effects keep scaling.
-          {caf.over_band && <span style={{ color: "var(--ember)" }}> Peak load is above the band — reduce <code>caffeine.gels</code>.</span>}
-          {caf.note && <span style={{ color: "var(--lamp)" }}> {caf.note}</span>}
         </div>
+        </More>
       </div>
+          </div>
 
-      {caf.doses.length > 0 && (
-        <div className="panel" style={{ marginTop: 10, display: "grid", gap: 1, background: "var(--edge)" }}>
+          {caf.doses.length > 0 && (
+            <More label={`all ${cafGels} doses: when, where and from which bag`}>
+        <div className="panel" style={{ display: "grid", gap: 1, background: "var(--edge)" }}>
           {caf.doses.map((d, i) => (
             <div
               key={d.n}
@@ -627,9 +801,9 @@ export function NutritionPlan() {
             </div>
           ))}
         </div>
-      )}
+            </More>
+          )}
 
-      <div style={{ marginTop: 10 }}>
         <Cards>
           <Card
             title="Nothing before nightfall"
@@ -676,13 +850,28 @@ export function NutritionPlan() {
             <Li>Well past the 400 mg/day general guideline — that figure is not an exercise ceiling, but the gap is deliberate rather than overlooked.</Li>
           </Card>
         </Cards>
-      </div>
-        </>
+        </div>
       )}
 
       {/* ---------------- before ---------------- */}
-      <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>{week.gun}</span>}>before</SectionTag>
+      {batch === "before" && (
+        <div className="fuel-batch">
+          <p className="fuel-lead">Race week, {week.gun}: top up carbohydrate, cut coffee back, bank sleep.</p>
       <Cards>
+        {features.night && (
+        <Card
+          title="Check the Tailwind flavor"
+          accent="lamp"
+          why={{
+            label: "why it matters",
+            body: `The plan fills ${fuelPlan.total_hcf_scoops} mix flasks across the race. A caffeinated flavor at ~35 mg per scoop would add roughly ${Math.round(fuelPlan.total_hcf_scoops * 35)} mg of untracked caffeine on top of the ${caf.gel_mg_total} mg from gels — enough on its own to push peak load past the ceiling this page is built around.`,
+          }}
+        >
+          <Li>Confirm the mix is a <B>non-caffeinated</B> flavor.</Li>
+          <Li>Nothing else in this plan assumes caffeine from the drink.</Li>
+        </Card>
+        )}
+
         <Card
           title="Carbohydrate"
           meta={week.loadDays}
@@ -746,113 +935,41 @@ export function NutritionPlan() {
         </Card>
       </Cards>
 
-      {/* ---------------- during ---------------- */}
-      <SectionTag right={
-        <span className="eyebrow numerals" style={{ fontSize: 9 }}>{fuelPlan.segments.length} legs · {fmtElapsed(finishH)}</span>
-      }>
-        during
-      </SectionTag>
-
-      <Cards>
-        <Card
-          title="Carbs taper down"
-          meta={`${nutrition.phases[0].carb_g_hr} → ${nutrition.phases[nutrition.phases.length - 1].carb_g_hr} g/hr`}
-          why={{
-            label: "why it falls",
-            body: `Gut absorption degrades over a long race and your ability to hold a plan degrades faster. The taper is realism, not surrender — a paper target of ${nutrition.phases[0].carb_g_hr} g/hr at hour 28 just becomes uneaten gels in a pocket. The ${nutrition.carb_cap_over_h} h cap exists for the same reason: nobody holds target through a four-hour climb.`,
-          }}
-        >
-          {/* index in the key: normalizeNutrition sorts phases but never dedupes
-              them, so a hand-edited nutrition.json with two phases sharing an
-              until_h would collide on until_h alone */}
-          {nutrition.phases.map((p, i) => (
-            <Li key={`${p.until_h}-${i}`}>
-              <N>{p.carb_g_hr} g/hr</N> {i === 0 ? "to" : "→"} hour {p.until_h}
-              <span style={{ color: "var(--mist-mute)" }}> · {p.supplement}</span>
-            </Li>
-          ))}
-          <Li>Carries over <N>{nutrition.carb_cap_over_h} h</N> capped at <N>{nutrition.carb_cap_g_hr} g/hr</N>.</Li>
-        </Card>
-        <Card
-          title="Sodium holds flat"
-          meta={`${nutrition.sodium_mg_hr} mg/hr`}
-          why={{
-            label: "why it doesn't taper",
-            body: "Sweat sodium concentration doesn't fall as the race goes on the way appetite does, and the back half runs through a second hot afternoon. Tab counts climb late because the mix volume you are actually drinking falls while the losses don't.",
-          }}
-        >
-          <Li>Mix carries <N>{nutrition.flask_sodium_mg} mg</N> per flask.</Li>
-          <Li>Tabs at <N>{nutrition.salt_tab_mg} mg</N> each make up the gap.</Li>
-          <Li>Drink alone leaves <N>{Math.round(fuelPlan.sodium_gap_mg_hr)} mg/hr</N> uncovered.</Li>
-        </Card>
-        <Card
-          title={features.heat ? "Fluid follows heat" : "Fluid"}
-          meta={features.heat ? `${nutrition.fluid_ml_hr} → ${nutrition.fluid_ml_hr_heat} mL/hr` : `${nutrition.fluid_ml_hr} mL/hr`}
-          why={{
-            label: "why the pre-load column",
-            body: "Several legs demand more fluid than your flasks hold. Rather than carry another flask for a 200 mL overage, you drink the difference at the aid station before leaving — so a pre-load figure is already drunk, not carried.",
-          }}
-        >
-          {/* fluid_ml_hr_heat is a window this race may not have — a cool
-              mountain 50k would be quoting a rate that never applies */}
-          {features.heat && (
-            <Li><N>{nutrition.fluid_ml_hr_heat} mL/hr</N> inside the {nutrition.heat_window.start}–{nutrition.heat_window.end} heat window.</Li>
-          )}
-          <Li><N>{nutrition.fluid_ml_hr} mL/hr</N>{features.heat ? " outside it" : " through the race"}.</Li>
-          <Li>Fill codes: <N>M</N> = mix, <N>W</N> = plain water.</Li>
-        </Card>
-      </Cards>
-
-      <div className="panel race-table" style={{ marginTop: 10 }}>
-        <div style={{ display: "grid", gridTemplateColumns: gridCols, minWidth: 900 }}>
-          {colHead.map((h, i) => (
-            <div
-              key={h}
-              className="eyebrow"
-              style={{
-                fontSize: 8, padding: "8px 9px", textAlign: i === 0 ? "left" : "right",
-                borderBottom: "1px solid var(--edge)", background: "var(--panel-raise)", whiteSpace: "nowrap",
-              }}
-            >
-              {h}
-            </div>
-          ))}
-          {fuelPlan.segments.map((seg, i) => (
-            <LegRow
-              key={`${seg.from}-${seg.to}-${i}`}
-              seg={seg}
-              caf={caf.perSegment[i] ?? 0}
-              clock={clock}
-              last={i === fuelPlan.segments.length - 1}
-              show={legShow}
-            />
-          ))}
         </div>
-      </div>
-      <div style={{ fontSize: 11, color: "var(--mist-mute)", lineHeight: 1.55, margin: "8px 0 0", maxWidth: "76ch" }}>
-        {features.night && (
-          <>
-            <B>↳ caf</B> is a subset of <B>gels</B>, not additional — a leg showing 1 gel and 1 caf carries one gel, and it is
-            the caffeinated one.{" "}
-          </>
-        )}
-        Pre-load figures are millilitres drunk at the aid station before departing. Carry times sum to
-        more than moving time because stops at crew-only points fall inside a leg rather than ending it.
-        {features.night && fuelPlan.segments.some((s, i) => (caf.perSegment[i] ?? 0) > s.gels) && (
-          <span style={{ color: "var(--ember)" }}>
-            {" "}A <B>*</B> marks a leg carrying more caffeinated gels than the fuel model asks gels for — the dose is
-            scheduled by darkness, not carb demand, so those legs run slightly over their carb target.
-          </span>
-        )}
-      </div>
+      )}
 
-      {/* ---- drop bags ---- */}
-      {/* No drop bags on the course means one notional "Start" bag holding the
-          whole race — a packing list with nothing to pack into. The buy list
-          below it survives: you still have to own the gels. */}
-      {panels.drop_bag_card && (
-        <>
-      <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>packing list</span>}>drop bags</SectionTag>
+      {/* ---------------- drop bags ---------------- */}
+      {/* No drop bags on the course means one notional "Start" bag holding
+          the whole race — a packing list with nothing to pack into. The buy
+          list survives: you still have to own the gels. */}
+      {batch === "bags" && (
+        <div className="fuel-batch">
+          <p className="fuel-lead">
+        Buy list with spares:{" "}
+        {features.night
+          ? <><B>{cafGels + 2} caffeinated</B>, <B>{plainGels + 3} plain</B></>
+          : <B>{fuelPlan.total_gels + 3} gels</B>},{" "}
+        <B>{fuelPlan.total_bloks + 2} blok packs</B>, <B>{fuelPlan.total_tabs + 4} salt tabs</B>.
+          </p>
+          {/* before you buy anything: also under "before", where race week reads it */}
+          {features.night && (
+          <Cards>
+        {features.night && (
+        <Card
+          title="Check the Tailwind flavor"
+          accent="lamp"
+          why={{
+            label: "why it matters",
+            body: `The plan fills ${fuelPlan.total_hcf_scoops} mix flasks across the race. A caffeinated flavor at ~35 mg per scoop would add roughly ${Math.round(fuelPlan.total_hcf_scoops * 35)} mg of untracked caffeine on top of the ${caf.gel_mg_total} mg from gels — enough on its own to push peak load past the ceiling this page is built around.`,
+          }}
+        >
+          <Li>Confirm the mix is a <B>non-caffeinated</B> flavor.</Li>
+          <Li>Nothing else in this plan assumes caffeine from the drink.</Li>
+        </Card>
+        )}
+          </Cards>
+          )}
+          {panels.drop_bag_card && (
       <Cards min={230}>
         {fuelPlan.drop_bags.map((bag) => {
           const bagCaf = caf.perBag[bag.station] ?? 0;
@@ -870,7 +987,7 @@ export function NutritionPlan() {
               accent={bagCaf > 0 ? "lamp" : undefined}
               meta={bag.atH > 0 ? clock(bag.atH) : `0 ${u.distUnit}`}
               why={{
-                label: lastBag ? "last bag — no resupply after this" : "covers",
+                label: lastBag ? "last bag — no resupply after this" : "what it covers, and gear",
                 body: lastBag
                   ? `Everything ${bag.covers.replace("→ ", "through to ")} rides on this bag. Have crew hold two spare caffeinated gels at the next crew point in case it goes missing or one gets dropped in the dark.${bag.gear.length ? ` Gear: ${bag.gear.join(", ")}.` : ""}`
                   : `${bag.covers}.${bag.gear.length ? ` Gear: ${bag.gear.join(", ")}.` : ""}`,
@@ -885,18 +1002,14 @@ export function NutritionPlan() {
           );
         })}
       </Cards>
-        </>
+          )}
+        </div>
       )}
-      <div style={{ fontSize: 11, color: "var(--mist-mute)", lineHeight: 1.55, margin: "8px 0 0", maxWidth: "76ch" }}>
-        Buy list with spares:{" "}
-        {features.night
-          ? <><B>{cafGels + 2} caffeinated</B>, <B>{plainGels + 3} plain</B></>
-          : <B>{fuelPlan.total_gels + 3} gels</B>},{" "}
-        <B>{fuelPlan.total_bloks + 2} blok packs</B>, <B>{fuelPlan.total_tabs + 4} salt tabs</B>.
-      </div>
 
-      {/* ---- troubleshooting ---- */}
-      <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>when it goes wrong</span>}>on course</SectionTag>
+      {/* ---------------- troubleshooting ---------------- */}
+      {batch === "wrong" && (
+        <div className="fuel-batch">
+          <p className="fuel-lead">On course, when it goes wrong: drop the cheapest thing first.</p>
       <Cards>
         <Card
           title="If the stomach turns"
@@ -948,8 +1061,13 @@ export function NutritionPlan() {
         </Card>
       </Cards>
 
+        </div>
+      )}
+
       {/* ---------------- after ---------------- */}
-      <SectionTag right={<span className="eyebrow" style={{ fontSize: 9 }}>finish → the week after</span>}>after</SectionTag>
+      {batch === "after" && (
+        <div className="fuel-batch">
+          <p className="fuel-lead">From the finish to the week after. The first hour matters most.</p>
       <Cards>
         <Card
           title="First 60 minutes"
@@ -1026,8 +1144,21 @@ export function NutritionPlan() {
         </Card>
       </Cards>
 
+        </div>
+      )}
+
+      </div>
+
       {/* ---------------- provenance ---------------- */}
-      <div style={{ marginTop: 26, paddingTop: 14, borderTop: "1px solid var(--edge)", fontSize: 11, color: "var(--mist-mute)", lineHeight: 1.6, maxWidth: "76ch", display: "flex", flexDirection: "column", gap: 7 }}>
+      <div style={{ marginTop: 26, paddingTop: 14, borderTop: "1px solid var(--edge)", fontSize: 12, color: "var(--mist-mute)", lineHeight: 1.6, maxWidth: "76ch" }}>
+        <span>Not medical advice. Rehearse the caffeine timing and the gel-to-mix ratio on a long run before race day.</span>
+        <More label="where these numbers come from">
+          <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+            <span>
+              Everything that goes in, from race week to the {week.weekEnd} after. The course side is derived live from the
+              expected projection — move the pacing controls in the planner and the legs, the drop bags and the caffeine
+              schedule all follow.
+            </span>
         <span>
           Course, aid stations and sun times from <code>course.json</code>. Rates, phases, flask and gel constants, and the
           caffeine block from <code>nutrition.json</code> — edit that file and this page changes. Legs, fill codes,
@@ -1038,9 +1169,8 @@ export function NutritionPlan() {
           Body mass ({kg} kg) lives in <code>nutrition.json</code> because no other file in this repo carries one, and the
           Strava profile's value is stale. Every mg/kg figure on this page depends on it.
         </span>
-        <span>Not medical advice. Rehearse the caffeine timing and the gel-to-mix ratio on a long run before race day.</span>
-        {nutritionError && <span style={{ color: "var(--ember)" }}>{nutritionError}</span>}
-        {physiologyError && <span style={{ color: "var(--ember)" }}>{physiologyError}</span>}
+          </div>
+        </More>
       </div>
     </section>
   );

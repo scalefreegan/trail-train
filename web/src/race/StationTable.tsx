@@ -13,6 +13,7 @@ import {
 } from "./pacing";
 import { ALTITUDE_THRESHOLD_FT } from "./altitude";
 import { fmtDrive, fmtMargin, marginColor } from "./planBits";
+import { asSentence, preloadWords } from "./fuelBatches";
 
 /* ------------------------------------------------------------------ */
 /*  The aid stations, one line each.                                   */
@@ -296,11 +297,11 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
                             {f.from} → {f.to}{f.via.length ? ` (through ${f.via.join(", ")}, no resupply)` : ""}, a {fmtCarry(f.carryH)} carry.
                             {" "}{f.carb_g} g carbohydrate (about {f.liquid_carb_g} g from the drink): {f.gels} gel, {f.bloks} blok pack, {f.salt_tabs} tab.
                             {" "}{(f.fluid_ml / 1000).toFixed(1)} L fluid{f.water_note ? ` (${f.water_note})` : ""}
-                            {f.heat ? ", heat-adjusted" : ""}{f.night ? ", overnight" : ""}.
+                            {f.heat ? ", heat-adjusted" : ""}.{f.night ? " An overnight leg." : ""}
                             {" "}Fill <span className="numerals">{f.fill}</span> (M = mix, W = plain water).
-                            {f.preloads.map((p) => ` Drink ${p.ml} mL at ${p.at ?? "the aid"} before leaving.`).join("")}
+                            {f.preloads.map((p) => ` ${preloadWords(p)}`).join("")}
                             {f.ration && <span style={{ color: "var(--ember)" }}> Ration: demand exceeds the flasks plus the pre-load.</span>}
-                            {" "}{f.supplement}
+                            {asSentence(f.supplement) && <> {asSentence(f.supplement)}</>}
                           </>
                         ) : (
                           <span style={{ color: "var(--mist-mute)" }}>
