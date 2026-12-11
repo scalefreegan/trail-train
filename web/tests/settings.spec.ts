@@ -195,6 +195,12 @@ test('a "not connected" strip lands on that source\'s card with its steps open',
   await expect(card.getByRole('button', { name: 'Hide setup steps' })).toBeVisible()
   await expect(card.getByText('npm run auth:google')).toBeVisible()
   await expect(card).toBeInViewport()
+  // choosing another tab afterwards keeps focus on that tab
+  await settingsTab(page, 'Connections').focus()
+  await page.keyboard.press('ArrowUp')
+  await expect(settingsTab(page, 'Calendar')).toBeFocused()
+  await page.waitForTimeout(100)
+  await expect(settingsTab(page, 'Calendar')).toBeFocused()
 })
 
 test('settings fits a phone: the tabs become a row, nothing scrolls sideways', async ({ page }) => {

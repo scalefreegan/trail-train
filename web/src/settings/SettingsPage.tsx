@@ -657,6 +657,8 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
     if (saving || !window.confirm("Discard unsaved changes?")) return;
     setSaveError(null);
     setSavedNote(null);
+    // the bar (and the button just pressed) goes away with the edits
+    headingRef.current?.focus({ preventScroll: true });
     void load();
   };
 
@@ -678,11 +680,13 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   // (Not when a link aimed at one connection: its card scrolls itself into
   // view, and child effects run before this one.)
-  const landOnCard = route.focus != null;
+  // Mount only: a later tab switch clears route.focus, and re-running this
+  // then would pull focus off the tab that was just chosen.
+  const landOnCardRef = useRef(route.focus != null);
   useEffect(() => {
-    if (!landOnCard) window.scrollTo(0, 0);
+    if (!landOnCardRef.current) window.scrollTo(0, 0);
     headingRef.current?.focus({ preventScroll: true });
-  }, [landOnCard]);
+  }, []);
 
   // the tab list is a column beside the panel, or a row above it on a phone
   // (index.css, max-width: 760px) — its orientation says which
@@ -1127,6 +1131,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
               background: saving || !hasUnsaved ? "transparent" : "var(--lamp)",
               borderColor: "var(--lamp)",
               color: saving || !hasUnsaved ? "var(--lamp)" : "var(--night)",
+              cursor: saving ? "wait" : !hasUnsaved ? "default" : undefined,
             }}
           >
             {syncingCalendar ? "syncing calendar…" : saving ? "saving…" : "save"}

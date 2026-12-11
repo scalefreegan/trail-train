@@ -85,7 +85,9 @@ export function useSettingsRoute() {
         return;
       }
       leaving.current = false;
-      if (!next) openedInApp = false;
+      // a hand-edited settings address is an entry the app did not push:
+      // stepping back from it would land on settings again
+      if (!next || cur) openedInApp = false;
       routeRef.current = next;
       setRoute(next);
     };
