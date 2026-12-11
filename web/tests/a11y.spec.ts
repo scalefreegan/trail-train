@@ -28,9 +28,10 @@ import {
  *   4. Tab and Shift+Tab cycle inside it and never escape
  *   5. Escape closes it, and focus goes back to whatever opened it
  *
- * All nine dialogs are covered: the three printable cards, the crew sheet,
- * coach settings, the review and new-race screens, refresh from sources,
- * archive with result, and the tune-up quick form.
+ * All eight dialogs are covered: the three printable cards, the crew sheet,
+ * the review and new-race screens, refresh from sources, archive with
+ * result, and the tune-up quick form. (Settings was a dialog too; it is a
+ * page now, and settings.spec.ts holds it to a page's promises instead.)
  */
 
 /** dialogChrome.ts's own FOCUSABLE selector. Kept identical on purpose: a
@@ -150,12 +151,6 @@ test.describe('dialog accessibility', () => {
       // so this is the group that can be held to focus restoration.
       await assertDialogContract(page, name, { restoresFocus: true })
     }
-    expect(trouble.pageErrors).toEqual([])
-  })
-
-  test('coach settings', async ({ page, trouble }) => {
-    await page.getByRole('button', { name: /settings/i }).click()
-    await assertDialogContract(page, 'coach settings', { restoresFocus: true })
     expect(trouble.pageErrors).toEqual([])
   })
 

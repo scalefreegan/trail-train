@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { test, expect } from './trail-train'
+import { test, expect, type Page } from './trail-train'
 
 /**
- * The settings dialog lists every calendar the account can see (the last
+ * Settings → Calendar lists every calendar the account can see (the last
  * sync writes them into google-cal.json) and lets each be switched on or off.
  * The switches write config/profile.json's calendar_ids — the list
  * scripts/sync-google-cal.mjs reads — and nothing else decides it.
@@ -14,6 +14,15 @@ const profilePath = () => {
   if (!root) throw new Error('TRAIL_TEST_PROJECT_ROOT is unset — global setup did not run')
   return path.join(root, 'config', 'profile.json')
 }
+/** Settings, on the Calendar tab. */
+async function openCalendarSettings(page: Page) {
+  await page.goto('/')
+  await page.getByRole('button', { name: /settings/i }).click()
+  await page.getByRole('tab', { name: 'Calendar', exact: true }).click()
+  return page.getByRole('region', { name: 'Settings', exact: true })
+}
+const saved = (settings: ReturnType<Page['getByRole']>) => settings.getByRole('status').getByText('saved ✓')
+
 const readIds = async () => JSON.parse(await fs.readFile(profilePath(), 'utf8')).calendar_ids as string[]
 
 test.describe.configure({ mode: 'serial' })
@@ -24,10 +33,8 @@ test.beforeAll(async () => { original = await fs.readFile(profilePath(), 'utf8')
 test.afterAll(async () => { await fs.writeFile(profilePath(), original) })
 
 test('each account calendar is a switch; switching one on and another off is what the sync will read', async ({ page, trouble }) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: /settings/i }).click()
-  const dialog = page.getByRole('dialog', { name: 'coach settings' })
-  const group = dialog.getByRole('group', { name: 'calendars the coach reads' })
+  const settings = await openCalendarSettings(page)
+  const group = settings.getByRole('group', { name: 'calendars the coach reads' })
 
   const own = group.getByRole('checkbox', { name: /My calendar/ })
   const family = group.getByRole('checkbox', { name: 'Family' })
@@ -47,20 +54,22 @@ test('each account calendar is a switch; switching one on and another off is wha
 
   // the fixture's "kid duty" marker has a space, which the dialog refuses to
   // save — take it off so the save goes through
-  await dialog.getByRole('button', { name: 'kid duty ×' }).click()
+  await settings.getByRole('button', { name: 'kid duty ×' }).click()
   // the first calendar sync after the save fails: the save stands, the
-  // dialog stays open and says so, and saving again retries the sync
+  // page keeps the edit unsaved and says so, and saving again retries the sync
   let syncs = 0
   await page.route('**/api/calendar-sync', async (route) => {
     syncs += 1
     if (syncs === 1) await route.fulfill({ json: { ok: false, error: 'token expired' } })
     else await route.continue()
   })
-  await dialog.getByRole('button', { name: 'save', exact: true }).click()
-  await expect(dialog.getByText(/saved, but the calendar did not sync: token expired/)).toBeVisible()
+  await settings.getByRole('button', { name: 'save', exact: true }).click()
+  await expect(settings.getByRole('status').getByText(/saved, but the calendar did not sync: token expired/)).toBeVisible()
   await expect.poll(readIds).toEqual(['fixture-family-calendar'])
-  await dialog.getByRole('button', { name: 'save', exact: true }).click()
-  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('tab', { name: 'Calendar · unsaved' })).toBeVisible()
+  await settings.getByRole('button', { name: 'save', exact: true }).click()
+  await expect(saved(settings)).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Calendar', exact: true })).toBeVisible()
   expect(syncs).toBe(2)
   expect(trouble.pageErrors).toEqual([])
 })
@@ -84,9 +93,7 @@ test('a save that never touched the switches leaves the list alone; an empty lis
   // a calendar the account list does not carry still gets a row to switch off
   const extra = await request.put('/api/settings', { data: { calendar: { ...calendar, calendar_ids: ['primary', 'fixture-shared-calendar'] } } })
   expect(extra.status()).toBe(200)
-  await page.goto('/')
-  await page.getByRole('button', { name: /settings/i }).click()
-  const group = page.getByRole('dialog', { name: 'coach settings' }).getByRole('group', { name: 'calendars the coach reads' })
+  const group = (await openCalendarSettings(page)).getByRole('group', { name: 'calendars the coach reads' })
   await expect(group.getByRole('checkbox')).toHaveCount(4)
   await expect(group.getByRole('checkbox', { name: /fixture-shared-calendar/ })).toBeChecked()
 })
@@ -102,10 +109,8 @@ test('"primary" and the account\'s own id are one calendar: stored once, one row
   profile.calendar_ids = ['primary', 'fixture-own-calendar']
   await fs.writeFile(profilePath(), JSON.stringify(profile, null, 2))
 
-  await page.goto('/')
-  await page.getByRole('button', { name: /settings/i }).click()
-  const dialog = page.getByRole('dialog', { name: 'coach settings' })
-  const group = dialog.getByRole('group', { name: 'calendars the coach reads' })
+  const settings = await openCalendarSettings(page)
+  const group = settings.getByRole('group', { name: 'calendars the coach reads' })
   await expect(group.getByRole('checkbox')).toHaveCount(3)
   await expect(group.getByRole('checkbox', { name: /My calendar/ })).toBeChecked()
   await expect(group.getByRole('checkbox', { name: /My calendar/ })).toBeDisabled()
@@ -117,10 +122,10 @@ test('"primary" and the account\'s own id are one calendar: stored once, one row
   let synced = false
   page.on('request', (r) => { if (r.url().includes('/api/calendar-sync')) synced = true })
   const put = page.waitForRequest((r) => r.url().includes('/api/settings') && r.method() === 'PUT')
-  await dialog.getByRole('button', { name: 'save', exact: true }).click()
+  await settings.getByRole('button', { name: 'save', exact: true }).click()
   expect((await put).postDataJSON().calendar).not.toHaveProperty('calendar_ids')
   expect(await readIds()).toEqual(['primary', 'fixture-own-calendar'])
   // and nothing the calendar sync reads moved, so no sync was spent
-  await expect(dialog).toBeHidden()
+  await expect(saved(settings)).toBeVisible()
   expect(synced).toBe(false)
 })

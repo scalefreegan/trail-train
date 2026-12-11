@@ -571,3 +571,46 @@ a { color: inherit; }
 .cal-toggle input:disabled { cursor: not-allowed; }
 .cal-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cal-toggle-tag { font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mist-dim); flex-shrink: 0; }
+
+/* ------------------------------------------------------------------ */
+/*  Settings page (#/settings/<tab>) — a tab list on the left, one     */
+/*  tab's fields on the right, a save bar that appears with edits.     */
+/* ------------------------------------------------------------------ */
+.settings { display: flex; flex-direction: column; gap: 28px; padding: 34px 0 0; max-width: 1040px; min-width: 0; }
+.settings-head { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.settings-lede { margin: 0 0 18px; max-width: 640px; font-size: 13.5px; line-height: 1.55; color: var(--mist-dim); }
+.settings-head .settings-lede { margin: 0; font-size: 16px; }
+.settings-body { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 44px; align-items: start; }
+.settings-tabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 76px; }
+.settings-tab {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 40px; padding: 0 12px; text-align: left;
+  border-left: 2px solid transparent;
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--mist-dim); transition: color 150ms ease, background 150ms ease;
+}
+.settings-tab:hover { color: var(--mist); }
+.settings-tab.active { color: var(--lamp); border-left-color: var(--lamp); background: var(--panel); }
+.settings-tab:focus-visible { outline: 2px solid var(--lamp); outline-offset: -2px; }
+.settings-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lamp); flex-shrink: 0; }
+.settings-panel { min-width: 0; max-width: 760px; padding-bottom: 24px; }
+.settings-panel-title { margin: 0 0 6px; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; }
+.settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.settings-hint { margin: 0; font-size: 13px; line-height: 1.5; color: var(--mist-dim); }
+.settings-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin: 12px 0 0; font-size: 13px; }
+.settings-facts dt { padding-top: 2px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--mist-mute); }
+.settings-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--mist); }
+.settings-savebar {
+  position: sticky; bottom: 0; z-index: 10;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin-bottom: 16px; padding: 12px 16px;
+  background: rgba(12, 17, 14, 0.95); backdrop-filter: blur(8px);
+  border: 1px solid var(--edge-bright);
+}
+@media (max-width: 760px) {
+  .settings-body { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .settings-tabs { position: static; flex-direction: row; overflow-x: auto; border-bottom: 1px solid var(--edge); }
+  .settings-tab { border-left: 0; border-bottom: 2px solid transparent; white-space: nowrap; }
+  .settings-tab.active { border-bottom-color: var(--lamp); }
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}

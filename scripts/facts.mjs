@@ -461,7 +461,7 @@ async function trainingContext(projectRoot, calendar = null) {
       console.warn(`• config/goals.json unreadable (${e.message}) — coaching without goals`);
       return { goals: null, bootstrapped: false, errors: [] };
     });
-    if (bootstrapped) console.log("• created config/goals.json (phase: maintain) — edit it in coach settings");
+    if (bootstrapped) console.log("• created config/goals.json (phase: maintain) — edit it in settings → goals");
     for (const err of errors) console.warn(`• config/goals.json: ${err}`);
     return { race: null, block: null, goals, plan_blocks, history };
   }

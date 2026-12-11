@@ -137,8 +137,8 @@ function noteLegacyBodyKg() {
   legacyBodyKgNoted = true;
   console.info(
     "nutrition.json still has caffeine.body_kg — ignoring it. Body mass now " +
-      "lives in config/profile.json as physiology.body_kg (editable in the " +
-      "coach settings dialog); the key can be deleted from the race folder.",
+      "lives in config/profile.json as physiology.body_kg (editable in " +
+      "settings → athlete); the key can be deleted from the race folder.",
   );
 }
 

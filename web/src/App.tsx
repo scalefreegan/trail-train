@@ -14,7 +14,8 @@ import {
   useMeasuredWidth,
 } from "./data";
 import { RaceTheme, RefreshProvider, UnitsProvider, StravaProvider, OuraProvider, StateProvider } from "./providers";
-import CoachSettings from "./CoachSettings";
+import { SettingsPage } from "./settings/SettingsPage";
+import { openSettings, useSettingsRoute } from "./settings/route";
 import RaceIntake from "./race/RaceIntake";
 import RaceRefresh from "./race/RaceRefresh";
 import { SectionTag, Contours } from "./atoms";
@@ -40,9 +41,6 @@ import type { ActiveRaceResponse, RaceKind } from "./race/types";
 import { isTuneUp } from "./race/features";
 import { TodayView } from "./today/TodayView";
 import { Fold, FoldAll } from "./fold";
-import { setFolds } from "./foldStore";
-import { codeChip, codeBlock, olStyle, linkLamp } from "./setup/styles";
-import { GoogleSetupSteps, OuraSetupSteps } from "./setup/steps";
 import { loadStanding, localDay, recoveryStanding } from "./today/standing";
 
 /* ================================================================== */
@@ -134,7 +132,7 @@ function BarStat({ label, value, accent }: { label: string; value: string; accen
 }
 
 /** The folds on the training and race tabs, for their "collapse all". */
-const TRAINING_FOLDS = ["training.course", "training.plan", "training.log", "training.connections"];
+const TRAINING_FOLDS = ["training.course", "training.plan", "training.log"];
 const RACE_FOLDS = ["race.climbs", "race.plan", "race.model"];
 
 /** "trends" is a view but not a tab: it is the today view's detail page,
@@ -1320,9 +1318,11 @@ function RaceTopline() {
   );
 }
 
-function CommandBar({ view, setView, railOpen, toggleRail }: {
+function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   view: AppTab; setView: (v: AppTab) => void;
   railOpen: boolean; toggleRail: () => void;
+  /** the settings page is on screen: no view tab is selected, the chip is */
+  onSettings: boolean;
 }) {
   const { syncing, lastSync, refresh, currentStep, lastLog, status } = useRefresh();
   const { fetchedAt, currentWeek } = useStrava();
@@ -1341,7 +1341,6 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
   // (PR #23 review round 2, generic finding 4 / resilience finding 9).
   const racePast = race && !viewing ? isPast(race.date) : false;
   const failedSteps = REFRESH_STEPS.filter((s) => status[s] === "error");
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [, force] = useState(0);
   useEffect(() => {
     const id = setInterval(() => force((n) => n + 1), 20_000);
@@ -1438,10 +1437,12 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
               ref={(el) => { tabRefs.current[v] = el; }}
               id={`tab-${v}`}
               role="tab"
-              aria-selected={view === v}
-              aria-controls={view === v ? `tabpanel-${v}` : undefined}
+              aria-selected={!onSettings && view === v}
+              aria-controls={!onSettings && view === v ? `tabpanel-${v}` : undefined}
+              // the view underneath settings keeps the tab stop, so the
+              // tablist is still reachable by Tab while settings is open
               tabIndex={view === v ? 0 : -1}
-              className={"chip" + (view === v ? " active" : "")}
+              className={"chip" + (!onSettings && view === v ? " active" : "")}
               onClick={() => setView(v)}
               onFocus={() => { focusedTabRef.current = v; }}
               onBlur={() => { if (focusedTabRef.current === v) focusedTabRef.current = null; }}
@@ -1543,16 +1544,16 @@ function CommandBar({ view, setView, railOpen, toggleRail }: {
             {syncing ? "syncing" : "resync"}
           </button>
           <button
-            className="chip"
-            onClick={() => setSettingsOpen(true)}
-            title="coach settings — context, preferences, calendar markers"
+            className={"chip" + (onSettings ? " active" : "")}
+            onClick={() => { if (!onSettings) openSettings(); }}
+            aria-current={onSettings ? "page" : undefined}
+            title="settings — you, your goals, coach notes, calendar and connections"
             style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
           >
             <span style={{ fontSize: 13, lineHeight: 1 }}>⚙</span> settings
           </button>
         </div>
       </div>
-      {settingsOpen && <CoachSettings onClose={() => setSettingsOpen(false)} />}
       {/* sync progress filament */}
       <AnimatePresence>
         {syncing && (
@@ -1813,7 +1814,7 @@ const TREND_GROUPS: { id: "load" | "recovery" | "plan"; title: string; keys: Vit
  * top of the training tab) plus the trajectory chart, under three headings
  * that each open with the reading in words.
  */
-function TrendsView({ onBack, onSetup }: { onBack: () => void; onSetup: (kind: "google" | "oura") => void }) {
+function TrendsView({ onBack }: { onBack: () => void }) {
   const u = useUnits();
   const { activities } = useStrava();
   const oura = useOura();
@@ -2061,7 +2062,7 @@ function TrendsView({ onBack, onSetup }: { onBack: () => void; onSetup: (kind: "
           {g.id === "recovery" && (
             <>
               {/* the setup steps live on the training tab, not here */}
-              {!oura.connected && !oura.loading && <ConnectStrip kind="oura" onSetup={() => onSetup("oura")} />}
+              {!oura.connected && !oura.loading && <ConnectStrip kind="oura" />}
               <SleepStagesInline />
             </>
           )}
@@ -3559,25 +3560,15 @@ function TypingDots() {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Connection strips + footer setup drawer                            */
+/*  Connection strips                                                  */
 /* ------------------------------------------------------------------ */
 
-/** `onSetup` is for a strip rendered where the setup drawer is NOT on the
-    page (the trends view): without it the button looks for the drawer in
-    the current view, which is right on the training tab and nowhere else. */
-function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: () => void }) {
+/** A "not connected" strip where the missing data would be. "set up" opens
+    settings → Connections on that source's card, with its steps open. */
+function ConnectStrip({ kind }: { kind: "oura" | "google" }) {
   const copy = kind === "oura"
-    ? { label: "ring not connected", text: "Sleep, readiness, HRV and resting HR via Oura's OAuth2 — setup runs locally.", target: "setup-oura" }
-    : { label: "calendar not connected", text: "Google Calendar gives the coach schedule context — travel, races, work blocks.", target: "setup-google" };
-  const scroll = () => {
-    if (onSetup) { onSetup(); return; }
-    const el = document.getElementById(copy.target);
-    if (!el) return;
-    setFolds(["training.connections"], true);
-    el.dispatchEvent(new CustomEvent("trailtrain:open"));
-    // after the fold has opened: a hidden section has nowhere to scroll to
-    requestAnimationFrame(() => el.scrollIntoView({ behavior: "smooth", block: "start" }));
-  };
+    ? { label: "ring not connected", text: "Sleep, readiness, HRV and resting HR via Oura's OAuth2 — setup runs locally." }
+    : { label: "calendar not connected", text: "Google Calendar gives the coach schedule context — travel, races, work blocks." };
   return (
     <div style={{
       marginTop: 8, padding: "10px 16px", border: "1px dashed var(--edge-bright)",
@@ -3585,147 +3576,8 @@ function ConnectStrip({ kind, onSetup }: { kind: "oura" | "google"; onSetup?: ()
     }}>
       <span className="eyebrow" style={{ color: "var(--lamp)" }}>◆ {copy.label}</span>
       <span style={{ fontSize: 12, color: "var(--mist-mute)", flex: 1, minWidth: 200 }}>{copy.text}</span>
-      <button className="chip" onClick={scroll} style={{ borderColor: "var(--lamp)", color: "var(--lamp)" }}>set up ↓</button>
+      <button className="chip" onClick={() => openSettings("connections", kind)} style={{ borderColor: "var(--lamp)", color: "var(--lamp)" }}>set up →</button>
     </div>
-  );
-}
-
-function SetupDrawer() {
-  const strava = useStrava();
-  const stravaOk = strava.activities.length > 0 && !strava.error;
-  const { connected: ouraOk } = useOura();
-  const { connected: googleOk } = useGoogleCal();
-  const { data: agent } = useAgentReadout();
-  const coachOk = !!agent;
-  const [open, setOpen] = useState<"strava" | "oura" | "google" | "coach" | null>(null);
-  const ouraRef = useRef<HTMLLIElement | null>(null);
-  const googleRef = useRef<HTMLLIElement | null>(null);
-
-  useEffect(() => {
-    const oel = ouraRef.current;
-    const gel = googleRef.current;
-    const onOpenOura = () => setOpen("oura");
-    const onOpenGoogle = () => setOpen("google");
-    oel?.addEventListener("trailtrain:open", onOpenOura as EventListener);
-    gel?.addEventListener("trailtrain:open", onOpenGoogle as EventListener);
-    return () => {
-      oel?.removeEventListener("trailtrain:open", onOpenOura as EventListener);
-      gel?.removeEventListener("trailtrain:open", onOpenGoogle as EventListener);
-    };
-  }, []);
-
-  const items: {
-    key: "strava" | "oura" | "google" | "coach";
-    title: string;
-    connected: boolean;
-    render: () => React.ReactNode;
-  }[] = [
-    {
-      key: "strava",
-      title: "Strava",
-      connected: stravaOk,
-      render: () => (
-        <ol style={olStyle}>
-          <li>
-            Set up the strava-mcp client (one time): <a href="https://github.com/r-huijts/strava-mcp" target="_blank" rel="noopener noreferrer" style={linkLamp}>r-huijts/strava-mcp ↗</a>
-          </li>
-          <li>Confirm credentials saved at <code style={codeChip}>~/.config/strava-mcp/config.json</code>.</li>
-          <li>Pull data from <code style={codeChip}>web/</code>:<pre style={codeBlock}>npm run sync:strava</pre></li>
-        </ol>
-      ),
-    },
-    {
-      key: "oura",
-      title: "Oura ring",
-      connected: ouraOk,
-      render: () => <OuraSetupSteps />,
-    },
-    {
-      key: "google",
-      title: "Google Calendar",
-      connected: googleOk,
-      render: () => <GoogleSetupSteps />,
-    },
-    {
-      key: "coach",
-      title: "Claude coach",
-      connected: coachOk,
-      render: () => (
-        <ol style={olStyle}>
-          <li>
-            Make sure the Claude Code CLI is installed and logged in:
-            <pre style={codeBlock}>claude --version</pre>
-            <span style={{ fontSize: 12, color: "var(--mist-mute)" }}>
-              Uses your existing Claude Code subscription via headless <code style={codeChip}>claude -p</code> — no API key needed.
-            </span>
-          </li>
-          <li>
-            From <code style={codeChip}>web/</code> run:
-            <pre style={codeBlock}>npm run coach</pre>
-            <span style={{ fontSize: 12, color: "var(--mist-mute)" }}>
-              Computes deterministic facts → spawns <code style={codeChip}>claude -p</code> with Read access → writes <code style={codeChip}>web/public/coach.json</code>. The dashboard auto-loads it.
-            </span>
-          </li>
-          <li>Or chain it after a sync:<pre style={codeBlock}>npm run sync:all && npm run coach</pre></li>
-        </ol>
-      ),
-    },
-  ];
-
-  return (
-    <footer style={{ marginTop: 40, borderTop: "1px solid var(--edge)", paddingTop: 18 }}>
-      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 6 }}>
-        <span className="eyebrow">connections · tokens stay local</span>
-        <span className="eyebrow" style={{ fontSize: 8.5 }}>trail train · set in bricolage grotesque + spline sans mono</span>
-      </div>
-      <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-        {items.map((it) => {
-          const isOpen = open === it.key;
-          return (
-            <li
-              key={it.key}
-              ref={it.key === "oura" ? ouraRef : it.key === "google" ? googleRef : undefined}
-              id={`setup-${it.key}`}
-              style={{ borderBottom: "1px solid var(--edge)" }}
-            >
-              <button
-                onClick={() => setOpen(isOpen ? null : it.key)}
-                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 0", textAlign: "left" }}
-              >
-                <span style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <span aria-hidden style={{
-                    display: "inline-block", width: 12,
-                    transform: isOpen ? "rotate(45deg)" : "rotate(0deg)", transition: "transform 200ms",
-                    fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--lamp)",
-                  }}>+</span>
-                  <span className="display" style={{ fontSize: 16, fontWeight: 600 }}>{it.title}</span>
-                  <span className="eyebrow" style={{ fontSize: 8.5, display: "inline-flex", alignItems: "center", gap: 6, color: it.connected ? "var(--pine)" : "var(--lamp)" }}>
-                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: it.connected ? "var(--pine)" : "var(--lamp)", display: "inline-block" }} />
-                    {it.connected ? "connected" : "set up"}
-                  </span>
-                </span>
-                <span className="eyebrow" style={{ fontSize: 8.5 }}>{isOpen ? "hide" : "show"}</span>
-              </button>
-              <AnimatePresence initial={false}>
-                {isOpen && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.3, ease: [0.2, 0.7, 0.2, 1] }}
-                    style={{ overflow: "hidden" }}
-                  >
-                    <div style={{ padding: "4px 0 24px 24px", maxWidth: 680 }}>{it.render()}</div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </li>
-          );
-        })}
-      </ul>
-      <div style={{ display: "flex", justifyContent: "space-between", padding: "14px 0 0" }}>
-        <span className="eyebrow" style={{ fontSize: 8.5 }}>© trail train · one race at a time</span>
-        <span className="eyebrow" style={{ fontSize: 8.5 }}>strava · oura · google calendar · claude code</span>
-      </div>
-    </footer>
   );
 }
 
@@ -3743,6 +3595,10 @@ function AppBody() {
   // that the very next render throws away.
   const { activeRace, viewing: viewingSlug, resolved: raceResolved } = useActiveRace();
   const hash = useHashRoute();
+  // #/settings/<tab>: the settings page replaces the main column. Its route
+  // asks the page before leaving, so unsaved edits are never dropped silently.
+  const settings = useSettingsRoute();
+  const onSettings = settings.route != null;
   const [view, setViewState] = useState<AppView>(() => {
     // validate rather than cast — a stale or hand-edited key would otherwise
     // render an empty main column with no way back except clearing storage
@@ -3750,13 +3606,16 @@ function AppBody() {
     return isAppTab(saved) ? saved : "today";
   });
   // A TAB CLICK is the only thing that is remembered. Everything the app
-  // does on the athlete's behalf — opening trends, following "reconnect
-  // calendar" to the training tab's setup drawer — moves the view for now
-  // and leaves the opening screen they chose alone.
+  // does on the athlete's behalf — opening trends, following a "go deeper"
+  // link — moves the view for now and leaves the opening screen they chose
+  // alone. A tab click on the settings page leaves it first (and stays put
+  // if the athlete keeps their unsaved edits).
+  const { leave: leaveSettings } = settings;
   const setView = useCallback((v: AppTab) => {
+    if (!leaveSettings()) return;
     setViewState(v);
     try { localStorage.setItem(VIEW_KEY, v); } catch { /* private mode — preference just won't persist */ }
-  }, []);
+  }, [leaveSettings]);
   // In-page navigation (today ⇄ trends, the "go deeper" links). Unlike a tab
   // click, the control that was clicked unmounts with the view it sat in and
   // usually sat far down the page — so the new view would open scrolled to
@@ -3793,7 +3652,19 @@ function AppBody() {
     window.scrollTo(0, 0);
     panelRef.current?.focus({ preventScroll: true });
   }, [activeView]);
-  const onHome = activeTab === "today";
+  // Settings opens with the rail closed, as today does: it is a page of its
+  // own, and the coach is a click away on the chip.
+  // Back from settings: land at the top of the view with focus on its panel,
+  // as in-page navigation does — the control that was pressed is gone.
+  const wasOnSettings = useRef(onSettings);
+  useEffect(() => {
+    if (wasOnSettings.current && !onSettings) {
+      window.scrollTo(0, 0);
+      panelRef.current?.focus({ preventScroll: true });
+    }
+    wasOnSettings.current = onSettings;
+  }, [onSettings]);
+  const onHome = activeTab === "today" || onSettings;
   const railShown = onHome ? homeRailOpen : railOpen;
   const toggleRail = () => {
     if (onHome) { setHomeRailOpen((open) => !open); return; }
@@ -3812,41 +3683,17 @@ function AppBody() {
       else document.querySelector(".rail-sticky")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
   };
-  // The connections live at the foot of the training tab. Switch to it, then
-  // open the right drawer once it has mounted (a few frames at most; give up
-  // quietly after a second rather than poll forever).
-  const openSetup = (kind: "google" | "oura") => {
-    setViewState("training");
-    setFolds(["training.connections"], true); // the steps are no use inside a closed section
-    const started = performance.now();
-    const tryOpen = () => {
-      const el = document.getElementById(`setup-${kind}`);
-      if (el) {
-        el.dispatchEvent(new CustomEvent("trailtrain:open"));
-        // Not a smooth scroll: the training tab's panels are still mounting
-        // above the drawer, and an animated scroll aims at where the drawer
-        // WAS when it started. Jump, then jump again once the page above has
-        // had a moment to reach its height.
-        // (Only if the page is still where the first jump left it — an
-        // athlete who has already scrolled is not pulled back.)
-        el.scrollIntoView({ block: "start" });
-        const landed = window.scrollY;
-        setTimeout(() => {
-          if (window.scrollY === landed) document.getElementById(`setup-${kind}`)?.scrollIntoView({ block: "start" });
-        }, 250);
-      } else if (performance.now() - started < 1000) requestAnimationFrame(tryOpen);
-    };
-    requestAnimationFrame(tryOpen);
-  };
   // Race-day mode takes the whole screen: the command bar and the agent
   // rail are desk furniture, and on a phone they cost a third of the page
   // the runner is squinting at. All hooks above run either way, so this is
   // a render branch, not a conditional hook. Reached by URL today; the
   // switcher menu has no entry for it yet (see the bead's follow-ups).
-  if (hash === RACE_DAY_HASH) return <RaceDayRoute />;
+  // (Settings first: its route only lets go once the page agrees to, so a
+  // stale race-day hash underneath it must not unmount it.)
+  if (!onSettings && hash === RACE_DAY_HASH) return <RaceDayRoute />;
   return (
     <>
-      <CommandBar view={activeTab} setView={setView} railOpen={railShown} toggleRail={toggleRail} />
+      <CommandBar view={activeTab} setView={setView} railOpen={railShown} toggleRail={toggleRail} onSettings={onSettings} />
       <div className="shell">
         <div className={"ops-grid" + (railShown ? "" : " rail-hidden")}>
           {/* main column */}
@@ -3885,6 +3732,9 @@ function AppBody() {
                 that machinery for no reader-visible benefit). The id/
                 aria-labelledby pair always names the CURRENTLY selected
                 tab, matching the APG's single-panel SPA pattern. */}
+            {settings.route ? (
+              <SettingsPage route={settings.route} selectTab={settings.selectTab} leave={settings.leave} guardRef={settings.guard} />
+            ) : (
             <div
               role="tabpanel"
               id={`tabpanel-${activeTab}`}
@@ -3906,7 +3756,7 @@ function AppBody() {
                   onView={goTo}
                 />
               ) : activeView === "trends" ? (
-                <div key={`trends-${key}`}><TrendsView onBack={() => goTo("today")} onSetup={openSetup} /></div>
+                <div key={`trends-${key}`}><TrendsView onBack={() => goTo("today")} /></div>
               ) : activeView === "training" ? (
                 <>
                   {/* no race, no ribbon: there is no course, countdown or
@@ -3925,9 +3775,6 @@ function AppBody() {
                   </Fold>
                   <Fold id="training.log" title="Run log" summary="every activity, newest last">
                     <div key={`log-${key}`}><LogTable /></div>
-                  </Fold>
-                  <Fold id="training.connections" title="Connections" summary="Strava, ring, calendar and coach setup">
-                    <SetupDrawer />
                   </Fold>
                 </>
               ) : activeView === "race" ? (
@@ -3968,6 +3815,7 @@ function AppBody() {
                 </div>
               )}
             </div>
+            )}
           </main>
 
           {/* the coach — persistent rail (hidden, not unmounted, when collapsed) */}
