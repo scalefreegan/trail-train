@@ -498,7 +498,7 @@ cp config/profile.example.json config/profile.json
 $EDITOR config/profile.json
 ```
 
-The physiology numbers are also editable in the dashboard's ⚙ settings dialog.
+The physiology numbers are also editable in the dashboard's ⚙ settings page, on its Athlete tab.
 Leave them out and the plan still builds, against impersonal defaults (75 kg,
 20 mi) it tells you it is using. Race-week lodging and emergency numbers are
 NOT here — they live in `races/<slug>/crew.private.json`.

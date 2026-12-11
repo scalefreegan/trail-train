@@ -280,8 +280,8 @@ export function ModelCheck() {
                   +{(alt.max_penalty * 100).toFixed(1)}% on pace.{" "}
                   {alt.home_assumed
                     ? <><strong style={{ color: "var(--ember)" }}>Measured from sea level</strong> — nobody has told the
-                        planner where you live, so this is the worst case. Set your home elevation in the coach
-                        settings dialog and the penalty is measured from there instead.</>
+                        planner where you live, so this is the worst case. Set your home elevation in settings →
+                        athlete and the penalty is measured from there instead.</>
                     : <>Measured from your {u.elev(alt.home_ft)} {u.elevUnit} home elevation
                         {alt.acclimation_days > 0
                           ? <>, with {alt.acclimation_days} day{alt.acclimation_days === 1 ? "" : "s"} of acclimation credited ({acclimSource}).</>

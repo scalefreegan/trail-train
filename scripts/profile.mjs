@@ -62,7 +62,7 @@ export function normalizePhysiology(raw) {
       if (!spec.optional) {
         warnings.push(
           `config/profile.json: physiology.${key} is not set — falling back to ${spec.dflt} ` +
-            `(${spec.label}). Set it in the coach settings dialog so the plan is yours.`,
+            `(${spec.label}). Set it in settings → athlete so the plan is yours.`,
         );
       }
       continue;

@@ -1,7 +1,42 @@
 import { codeChip, codeBlock, olStyle, linkLamp } from "./styles";
 
-/* The connection steps, written once: the connections drawer on the training
-   tab shows them, and so do the today view's "not connected" notices. */
+/* The connection steps, written once: settings → Connections shows them all,
+   and the today view's "not connected" notices show the ring's and the
+   calendar's. */
+
+export function StravaSetupSteps() {
+  return (
+    <ol style={olStyle}>
+      <li>
+        Set up the strava-mcp client (one time): <a href="https://github.com/r-huijts/strava-mcp" target="_blank" rel="noopener noreferrer" style={linkLamp}>r-huijts/strava-mcp ↗</a>
+      </li>
+      <li>Confirm credentials saved at <code style={codeChip}>~/.config/strava-mcp/config.json</code>.</li>
+      <li>Pull data from <code style={codeChip}>web/</code>:<pre style={codeBlock}>npm run sync:strava</pre></li>
+    </ol>
+  );
+}
+
+export function CoachSetupSteps() {
+  return (
+    <ol style={olStyle}>
+      <li>
+        Make sure the Claude Code CLI is installed and logged in:
+        <pre style={codeBlock}>claude --version</pre>
+        <span style={{ fontSize: 12, color: "var(--mist-mute)" }}>
+          Uses your existing Claude Code subscription via headless <code style={codeChip}>claude -p</code> — no API key needed.
+        </span>
+      </li>
+      <li>
+        From <code style={codeChip}>web/</code> run:
+        <pre style={codeBlock}>npm run coach</pre>
+        <span style={{ fontSize: 12, color: "var(--mist-mute)" }}>
+          Computes deterministic facts → spawns <code style={codeChip}>claude -p</code> with Read access → writes <code style={codeChip}>web/public/coach.json</code>. The dashboard auto-loads it.
+        </span>
+      </li>
+      <li>Or chain it after a sync:<pre style={codeBlock}>npm run sync:all && npm run coach</pre></li>
+    </ol>
+  );
+}
 
 export function OuraSetupSteps() {
   return (

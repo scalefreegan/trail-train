@@ -1,6 +1,6 @@
 import type React from "react";
 
-/* Shared by the connections drawer and the today view's connect notices. */
+/* Shared by settings → Connections and the today view's connect notices. */
 export const codeChip: React.CSSProperties = {
   background: "var(--night-deep)",
   border: "1px solid var(--edge)",

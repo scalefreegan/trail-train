@@ -266,7 +266,7 @@ export function calibrateAltitude(input: {
   if (home == null) {
     return {
       ...empty, status: "no-home", threshold_ft: null, home_ft: null,
-      label: "uncalibrated — set your home elevation in the coach settings and this back-test can run.",
+      label: "uncalibrated — set your home elevation in settings → athlete and this back-test can run.",
     };
   }
   const threshold = home + HIGH_ALTITUDE_MARGIN_FT;
