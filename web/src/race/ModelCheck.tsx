@@ -5,6 +5,9 @@ import { useRacePlan } from "./useRacePlan";
 import { useClimbs, useRaceResult } from "./useRaceData";
 import { BIAS_WORTH_ACTING_ON, HIGH_ALTITUDE_MARGIN_FT, calibrate, type Band, type Flag } from "./calibration";
 import { fmtElapsed } from "./pacing";
+import { Disclose } from "./Disclose";
+import { GOAL_TONE, goalStanding, inputsVerdict, type Tone } from "./planFacts";
+import { fmtSpan } from "./planBits";
 import { ALTITUDE_THRESHOLD_FT } from "./altitude";
 
 /* ------------------------------------------------------------------ */
@@ -235,6 +238,38 @@ export function ModelCheck() {
     ...cal.by_vert.map((b) => Math.abs(b.median_err_pct)),
   );
   const anchor = cal.anchor_bias_pct;
+  const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
+
+  /* Each check leads with its answer; the chart, table and reasoning that
+     back it are one click down. Nothing the old panel printed is gone. */
+  const goal = goalStanding(proj.finish_h, proj.goal_h);
+  const range = `${fmtElapsed(proj.finish_h.best)} to ${fmtElapsed(proj.finish_h.worst)}`;
+  const goalVerdict =
+    goal.kind === "none" ? <>The model puts your finish between {range}, most likely {fmtElapsed(proj.finish_h.avg)}.</>
+    : goal.kind === "faster-than-best" ? <>Your {fmtElapsed(proj.goal_h!)} goal is {fmtSpan(goal.byH)} faster than the model's best case.</>
+    : goal.kind === "on-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal sits on the expected finish.</>
+    : goal.kind === "ahead-of-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal is inside the range, {fmtSpan(goal.byH)} ahead of expected.</>
+    : goal.kind === "behind-expected" ? <>Your {fmtElapsed(proj.goal_h!)} goal is inside the range, {fmtSpan(goal.byH)} behind expected.</>
+    : <>Your {fmtElapsed(proj.goal_h!)} goal is {fmtSpan(goal.byH)} slower than the model's worst case.</>;
+
+  const fitActionable = anchor != null && Math.abs(anchor) >= BIAS_WORTH_ACTING_ON;
+  const fitVerdict =
+    anchor == null ? <>No runs near the reference distance to test the model against yet.</>
+    : fitActionable
+      ? <>The model is {anchor > 0 ? "optimistic" : "pessimistic"}: you run {Math.abs(anchor).toFixed(1)}% {anchor > 0 ? "slower" : "faster"} than it predicts on long runs.</>
+      : <>The model is tracking you: long runs come in {pct(anchor)} against its prediction.</>;
+
+  const altShown = alt != null && alt.max_seg_ele_ft > ALTITUDE_THRESHOLD_FT;
+  const altOff = alt != null && (alt.pct <= 0 || alt.max_penalty <= 0);
+  const altTone: Tone = alt?.home_assumed && !altOff ? "warn" : altOff || cal.altitude.status === "calibrated" ? "watch" : "info";
+  const altVerdict = !alt ? null
+    : altOff ? <>Altitude is switched off. At 100% it would add {fmtElapsed(alt.added_h_at_full)}.</>
+    : alt.home_assumed ? <>Altitude adds {fmtElapsed(alt.added_h)}, measured from sea level because no home elevation is set.</>
+    : cal.altitude.status === "calibrated"
+      ? <>Altitude adds {fmtElapsed(alt.added_h)}. Your own high runs suggest {cal.altitude.suggested_altitude_pct}% of the curve; you have it at {alt.pct}%.</>
+      : <>Altitude adds {fmtElapsed(alt.added_h)} to the expected finish.</>;
+
+  const inputs = inputsVerdict(cal.flags);
 
   return (
     <section>
@@ -246,21 +281,99 @@ export function ModelCheck() {
         model check
       </SectionTag>
 
-      <div className="panel notch" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="panel notch">
 
         {/* ---- where the goal sits ---- */}
-        <div>
-          <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 8 }}>projection band</span>
-          <Band3 best={proj.finish_h.best} avg={proj.finish_h.avg} worst={proj.finish_h.worst} goal={proj.goal_h} actual={actualFinishH} />
-          {/* PRD-v2 §2 replaces v1's "altitude is not modeled" caveat with the
-              term itself. The paragraph's job is no longer to warn that the
-              band is optimistic — it is to say how many minutes of the band
-              ARE altitude, what they were measured from, and what would
-              change them, so the number can be argued with instead of
-              believed. Shown only where the model does something: on a course
-              that never reaches the threshold there is nothing to report. */}
-          {alt != null && alt.max_seg_ele_ft > ALTITUDE_THRESHOLD_FT && (
-            <p style={{ fontSize: 11.5, color: "var(--lamp)", lineHeight: 1.55, margin: "8px 0 0", maxWidth: "72ch" }}>
+        <Disclose tone={GOAL_TONE[goal.kind]} verdict={goalVerdict} more="see the range">
+          <div>
+            <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 8 }}>projection band</span>
+            <Band3 best={proj.finish_h.best} avg={proj.finish_h.avg} worst={proj.finish_h.worst} goal={proj.goal_h} actual={actualFinishH} />
+          </div>
+        </Disclose>
+
+        {/* ---- is the fit any good ---- */}
+        <Disclose tone={anchor == null ? "info" : fitActionable ? "watch" : "ok"} verdict={fitVerdict} more="see the back-test">
+          {/* ---- the number that actually propagates ---- */}
+          {anchor != null && (
+            <div>
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--mist)" }}>
+                Anchor-band bias{" "}
+                <span className="numerals" style={{ color: Math.abs(anchor) >= BIAS_WORTH_ACTING_ON ? "var(--lamp)" : "var(--pine)" }}>
+                  {anchor >= 0 ? "+" : ""}{anchor.toFixed(1)}%
+                </span>
+              </span>
+              <span className="eyebrow numerals" style={{ fontSize: 9, color: cal.anchor_n < THIN_BAND_N ? "var(--lamp)" : undefined }}>
+                n{cal.anchor_n} · {u.dist(cal.anchor_lo_mi, 0)}–{u.dist(cal.anchor_hi_mi, 0)} {u.distUnit}{cal.anchor_n < THIN_BAND_N ? " · thin sample" : ""}
+              </span>
+            </div>
+            <p style={{ fontSize: 11.5, color: "var(--mist-dim)", lineHeight: 1.6, margin: "6px 0 0", maxWidth: "72ch" }}>
+              The projection evaluates its fitness pace at a single {u.dist(cal.d_ref_mi, 0)} {u.distUnit} reference point; past it the
+              slowdown comes from the fatigue curve and your restraint setting. This band is the held-out check
+              on how the model behaves around that point, so error here scales into the race time.{" "}
+              {Math.abs(anchor) < BIAS_WORTH_ACTING_ON
+                ? <>At {anchor >= 0 ? "+" : ""}{anchor.toFixed(1)}% it is inside the noise of {cal.anchor_n} held-out runs — the fit is
+                    tracking you here, and your {settings.calibration}% calibration sits on top of it as a deliberate
+                    race-day margin rather than a correction for anything measured.</>
+                : <>That is large enough to matter. {cal.suggested_calibration_pct != null
+                    ? <>Folding it into calibration would mean <span className="numerals" style={{ color: "var(--lamp)" }}>{cal.suggested_calibration_pct}%</span> instead
+                       of the {settings.calibration}% set now — your call, the planner will not change it for you.</>
+                    : null}</>}
+            </p>
+            </div>
+          )}
+          <div>
+            <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 4 }}>
+              back-test · median error by distance
+            </span>
+          <p style={{ fontSize: 11.5, color: "var(--mist-mute)", lineHeight: 1.55, margin: "0 0 8px", maxWidth: "72ch" }}>
+            Each run is predicted by a model refit <em>without</em> that run (leave-one-out), then compared to
+            what you actually ran — an in-sample test would flatter the fit most exactly in the long-run band
+            it weights hardest.{" "}
+            <span style={{ color: "var(--ember)" }}>Positive = you ran slower</span> than predicted;{" "}
+            <span style={{ color: "var(--creek)" }}>negative = faster</span>. Dimmed rows are too thin to weigh heavily.
+          </p>
+            {cal.by_distance.map((b) => <BandRow key={b.label} b={b} max={maxErr} />)}
+          </div>
+          <div>
+            <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 6 }}>by climb rate</span>
+            {cal.by_vert.map((b) => <BandRow key={b.label} b={b} max={maxErr} />)}
+          </div>
+          {/* ---- the long efforts, named ---- */}
+          {cal.long_cohort.length > 0 && (
+            <div>
+              <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 6 }}>
+                longest efforts · predicted vs actual
+              </span>
+            <div style={{ overflowX: "auto" }}>
+              <div style={{ minWidth: 460 }}>
+                {/* date+title alone collides on a double-run day with Strava's
+                    default titles; distance disambiguates the realistic cases */}
+                {[...cal.long_cohort].sort((a, b) => b.distance_mi - a.distance_mi).slice(0, 6).map((r, i) => (
+                  <div key={`${r.date}-${r.title}-${r.distance_mi}-${i}`} style={{ display: "grid", gridTemplateColumns: "74px 56px 62px 1fr 52px", gap: 8, alignItems: "baseline", padding: "3px 0", borderBottom: "1px dotted var(--edge)" }}>
+                    <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{r.date}</span>
+                    <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{u.dist(r.distance_mi, 1)} {u.distUnit}</span>
+                    <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{u.system === "metric" ? `${Math.round(r.vert_ft_per_mi * 0.3048 / 1.609344)} m/km` : `${Math.round(r.vert_ft_per_mi)} ft/mi`}</span>
+                    <span style={{ fontSize: 11.5, color: "var(--mist-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
+                    <span className="numerals" style={{ fontSize: 11.5, textAlign: "right", color: r.err_pct > 0 ? "var(--ember)" : "var(--creek)" }}>
+                      {r.err_pct >= 0 ? "+" : ""}{r.err_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            </div>
+          )}
+        </Disclose>
+
+        {/* ---- altitude: how much of the band it is, and whether the curve
+            fits THIS athlete. Shown only where the model does something: on
+            a course that never reaches the threshold there is nothing to
+            report. ---- */}
+        {altShown && alt && (
+          <Disclose tone={altTone} verdict={altVerdict} more="why">
+            <div>
+            <p style={{ fontSize: 11.5, color: "var(--mist-dim)", lineHeight: 1.55, margin: 0, maxWidth: "72ch" }}>
               {alt.pct <= 0 || alt.max_penalty <= 0 ? (
                 <>
                   <strong>Altitude is modeled, and you have it switched off.</strong>{" "}
@@ -291,62 +404,8 @@ export function ModelCheck() {
                 </>
               )}
             </p>
-          )}
-        </div>
-
-        {/* ---- is the fit any good ---- */}
-        <div style={{ borderTop: "1px solid var(--edge)", paddingTop: 14 }}>
-          <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 4 }}>
-            back-test · median error by distance
-          </span>
-          <p style={{ fontSize: 11.5, color: "var(--mist-mute)", lineHeight: 1.55, margin: "0 0 8px", maxWidth: "72ch" }}>
-            Each run is predicted by a model refit <em>without</em> that run (leave-one-out), then compared to
-            what you actually ran — an in-sample test would flatter the fit most exactly in the long-run band
-            it weights hardest.{" "}
-            <span style={{ color: "var(--ember)" }}>Positive = you ran slower</span> than predicted;{" "}
-            <span style={{ color: "var(--creek)" }}>negative = faster</span>. Dimmed rows are too thin to weigh heavily.
-          </p>
-          {cal.by_distance.map((b) => <BandRow key={b.label} b={b} max={maxErr} />)}
-        </div>
-
-        <div>
-          <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 6 }}>by climb rate</span>
-          {cal.by_vert.map((b) => <BandRow key={b.label} b={b} max={maxErr} />)}
-        </div>
-
-        {/* ---- the number that actually propagates ---- */}
-        {anchor != null && (
-          <div style={{ borderTop: "1px solid var(--edge)", paddingTop: 14 }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--mist)" }}>
-                Anchor-band bias{" "}
-                <span className="numerals" style={{ color: Math.abs(anchor) >= BIAS_WORTH_ACTING_ON ? "var(--lamp)" : "var(--pine)" }}>
-                  {anchor >= 0 ? "+" : ""}{anchor.toFixed(1)}%
-                </span>
-              </span>
-              <span className="eyebrow numerals" style={{ fontSize: 9, color: cal.anchor_n < THIN_BAND_N ? "var(--lamp)" : undefined }}>
-                n{cal.anchor_n} · {cal.anchor_lo_mi.toFixed(0)}–{cal.anchor_hi_mi.toFixed(0)} mi{cal.anchor_n < THIN_BAND_N ? " · thin sample" : ""}
-              </span>
             </div>
-            <p style={{ fontSize: 11.5, color: "var(--mist-dim)", lineHeight: 1.6, margin: "6px 0 0", maxWidth: "72ch" }}>
-              The projection evaluates its fitness pace at a single {cal.d_ref_mi.toFixed(0)}-mile reference point; past it the
-              slowdown comes from the fatigue curve and your restraint setting. This band is the held-out check
-              on how the model behaves around that point, so error here scales into the race time.{" "}
-              {Math.abs(anchor) < BIAS_WORTH_ACTING_ON
-                ? <>At {anchor >= 0 ? "+" : ""}{anchor.toFixed(1)}% it is inside the noise of {cal.anchor_n} held-out runs — the fit is
-                    tracking you here, and your {settings.calibration}% calibration sits on top of it as a deliberate
-                    race-day margin rather than a correction for anything measured.</>
-                : <>That is large enough to matter. {cal.suggested_calibration_pct != null
-                    ? <>Folding it into calibration would mean <span className="numerals" style={{ color: "var(--lamp)" }}>{cal.suggested_calibration_pct}%</span> instead
-                       of the {settings.calibration}% set now — your call, the planner will not change it for you.</>
-                    : null}</>}
-            </p>
-          </div>
-        )}
-
-        {/* ---- does the altitude curve fit THIS athlete? ---- */}
-        {alt != null && alt.max_seg_ele_ft > ALTITUDE_THRESHOLD_FT && (
-          <div style={{ borderTop: "1px solid var(--edge)", paddingTop: 14 }}>
+            <div>
             <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
               <span style={{ fontSize: 13, fontWeight: 600, color: "var(--mist)" }}>
                 Altitude calibration{" "}
@@ -396,7 +455,7 @@ export function ModelCheck() {
                   {[...cal.altitude.runs].slice(0, 6).map((r, i) => (
                     <div key={`${r.date}-${r.title}-${i}`} style={{ display: "grid", gridTemplateColumns: "74px 56px 72px 1fr 100px", gap: 8, alignItems: "baseline", padding: "3px 0", borderBottom: "1px dotted var(--edge)" }}>
                       <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{r.date}</span>
-                      <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{r.distance_mi.toFixed(1)} {u.distUnit}</span>
+                      <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{u.dist(r.distance_mi, 1)} {u.distUnit}</span>
                       <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{u.elev(r.mean_ele_ft)} {u.elevUnit}</span>
                       <span style={{ fontSize: 11.5, color: "var(--mist-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
                       <span className="numerals" style={{ fontSize: 11.5, textAlign: "right", color: r.err_pct > 0 ? "var(--ember)" : "var(--creek)" }}>
@@ -410,12 +469,14 @@ export function ModelCheck() {
                 </span>
               </div>
             )}
-          </div>
+            </div>
+          </Disclose>
         )}
 
         {/* ---- inputs still current? ---- */}
-        <div style={{ borderTop: "1px solid var(--edge)", paddingTop: 14 }}>
-          <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 8 }}>inputs</span>
+        <Disclose tone={inputs.tone}
+          verdict={<>{inputs.tone === "ok" ? "The inputs are current: " : "Check the inputs: "}{inputs.labels.join(", ")}.</>}
+          more="all inputs">
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {cal.flags.map((f) => (
               <div key={f.id} style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
@@ -429,33 +490,7 @@ export function ModelCheck() {
               </div>
             ))}
           </div>
-        </div>
-
-        {/* ---- the long efforts, named ---- */}
-        {cal.long_cohort.length > 0 && (
-          <div style={{ borderTop: "1px solid var(--edge)", paddingTop: 14 }}>
-            <span className="eyebrow" style={{ fontSize: 8.5, display: "block", marginBottom: 6 }}>
-              longest efforts · predicted vs actual
-            </span>
-            <div style={{ overflowX: "auto" }}>
-              <div style={{ minWidth: 460 }}>
-                {/* date+title alone collides on a double-run day with Strava's
-                    default titles; distance disambiguates the realistic cases */}
-                {[...cal.long_cohort].sort((a, b) => b.distance_mi - a.distance_mi).slice(0, 6).map((r, i) => (
-                  <div key={`${r.date}-${r.title}-${r.distance_mi}-${i}`} style={{ display: "grid", gridTemplateColumns: "74px 56px 62px 1fr 52px", gap: 8, alignItems: "baseline", padding: "3px 0", borderBottom: "1px dotted var(--edge)" }}>
-                    <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{r.date}</span>
-                    <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist)" }}>{r.distance_mi.toFixed(1)} mi</span>
-                    <span className="numerals" style={{ fontSize: 10.5, color: "var(--mist-mute)" }}>{Math.round(r.vert_ft_per_mi)} ft/mi</span>
-                    <span style={{ fontSize: 11.5, color: "var(--mist-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
-                    <span className="numerals" style={{ fontSize: 11.5, textAlign: "right", color: r.err_pct > 0 ? "var(--ember)" : "var(--creek)" }}>
-                      {r.err_pct >= 0 ? "+" : ""}{r.err_pct.toFixed(1)}%
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
+        </Disclose>
       </div>
     </section>
   );

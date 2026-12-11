@@ -42,8 +42,12 @@ function subscribe(l: () => void) {
   return () => { listeners.delete(l); };
 }
 
-/** Whether each of `ids` is open (a fold never touched is open). */
+/** Folds that start closed: reference detail under a view's main answer.
+    Everything else starts open. Either way, a choice once made is kept. */
+const STARTS_CLOSED = new Set(["race.climbs"]);
+
+/** Whether each of `ids` is open (a fold never touched takes its default). */
 export function useFolds(ids: string[]): boolean[] {
   const s = useSyncExternalStore(subscribe, read, read);
-  return ids.map((id) => s[id] !== false);
+  return ids.map((id) => s[id] ?? !STARTS_CLOSED.has(id));
 }

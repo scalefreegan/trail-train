@@ -88,8 +88,10 @@ test('picking the 100-miler switches the whole dashboard to it, and generic take
   // only totals an elapsed time once the projection has real segments. Both
   // are empty-state text if /course.json 404s.
   await page.getByRole('tab', { name: /^race$/i }).click()
+  // the climbs fold starts closed (foldStore.ts STARTS_CLOSED) — open it
+  await page.getByRole('group', { name: 'Climbs' }).getByRole('button', { name: 'Climbs' }).click()
   await expect(page.getByText(/climb readiness — you vs/i)).toBeVisible()
-  await expect(page.getByText(/total elapsed at finish/i)).toBeVisible()
+  await expect(page.getByRole('heading', { name: /^expected finish/i })).toBeVisible()
   await expect(page.getByRole('button', { name: /runner card/i })).toBeVisible()
 
   // …and the server agrees: the pointer really moved.

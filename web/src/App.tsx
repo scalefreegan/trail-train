@@ -133,7 +133,7 @@ function BarStat({ label, value, accent }: { label: string; value: string; accen
 
 /** The folds on the training and race tabs, for their "collapse all". */
 const TRAINING_FOLDS = ["training.course", "training.plan", "training.log"];
-const RACE_FOLDS = ["race.climbs", "race.plan", "race.model"];
+const RACE_FOLDS = ["race.plan", "race.model", "race.climbs"];
 
 /** "trends" is a view but not a tab: it is the today view's detail page,
     reached from it and shown under its tab (see `tabOf`). */
@@ -3791,14 +3791,14 @@ function AppBody() {
                         race a second time, so it lives inside the provider too. */}
                     <RacePlanProvider>
                       <div className="view-head"><FoldAll ids={RACE_FOLDS} /></div>
-                      <Fold id="race.climbs" title="Climbs" summary="this course's climbs against ones you have run">
-                        <ClimbComparison />
-                      </Fold>
                       <Fold id="race.plan" title="Race-day plan" summary="pace, aid stations, crew and the clock">
                         <RacePlanner />
                       </Fold>
-                      <Fold id="race.model" title="Model check" summary="how the pace model has held against your runs">
+                      <Fold id="race.model" title="Model check" summary="how far to trust the plan's numbers">
                         <ModelCheck />
+                      </Fold>
+                      <Fold id="race.climbs" title="Climbs" summary="this course's climbs against ones you have run">
+                        <ClimbComparison />
                       </Fold>
                     </RacePlanProvider>
                   </RaceErrorBoundary>

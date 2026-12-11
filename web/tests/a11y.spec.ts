@@ -337,7 +337,7 @@ test.describe('view tablist', () => {
     await expect(race).toHaveAttribute('tabindex', '0')
     // Moving focus also activates (this app's chosen, consistent model) —
     // the view actually switched, not just the visual selection.
-    await expect(page.getByText(/climb readiness — you vs/i)).toBeVisible()
+    await expect(page.getByRole('group', { name: 'Race-day plan' })).toBeVisible()
 
     await page.keyboard.press('ArrowRight')
     await expect(fuel).toBeFocused()

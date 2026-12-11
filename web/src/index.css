@@ -317,43 +317,9 @@ a { color: inherit; }
   align-items: center;
 }
 
-.race-grid {
-  display: grid;
-  /* every fixed/min width fits its widest real content (day-suffixed clocks
-     like "12:25p+1", fuel cells like "245g · 2G+2B 2t") — squeezing tracks
-     below content just bleeds nowrap text into the neighboring column */
-  grid-template-columns: minmax(110px, 1.3fr) 44px 58px 50px 58px minmax(184px, 1.4fr) 62px minmax(124px, 1fr) 96px minmax(90px, 0.9fr);
-  gap: 11px;
-  align-items: center;
-}
-
-/* an ARCHIVED race gains an "actual" column between the eta band and the
-   goal — only then, so a race still to be run keeps its ten */
-.race-grid.has-actual {
-  grid-template-columns: minmax(110px, 1.3fr) 44px 58px 50px 58px minmax(184px, 1.4fr) 70px 62px minmax(124px, 1fr) 96px minmax(90px, 0.9fr);
-}
-
-/* a TUNE-UP with no nutrition.json of its own (PRD-v2 §3) drops the fuel
-   column rather than filling it with the default constants — same two facts
-   the fuel view's chip is gated on (App.tsx fuelViewHidden). Nine columns,
-   ten with "actual". */
-.race-grid.no-fuel {
-  grid-template-columns: minmax(110px, 1.3fr) 44px 58px 50px 58px minmax(184px, 1.4fr) 62px minmax(124px, 1fr) minmax(90px, 0.9fr);
-}
-.race-grid.no-fuel.has-actual {
-  grid-template-columns: minmax(110px, 1.3fr) 44px 58px 50px 58px minmax(184px, 1.4fr) 70px 62px minmax(124px, 1fr) minmax(90px, 0.9fr);
-}
-
-/* station table: when the viewport can't fit the columns' true widths, the
-   panel scrolls horizontally — never squeeze, never spill into the rail */
+/* the station table (race/StationTable.tsx) scrolls sideways rather than
+   squeezing when a narrow panel cannot fit a row */
 .race-table { overflow-x: auto; }
-/* ≥ every row's intrinsic minimum (station rows carry a 2px borderLeft the
-   header lacks) so all rows share one width while the panel scrolls */
-.race-table > .race-grid { min-width: 1015px; }
-.race-table > .race-grid.has-actual { min-width: 1096px; }
-/* one 96px track and its 11px gap lighter than the rows above */
-.race-table > .race-grid.no-fuel { min-width: 908px; }
-.race-table > .race-grid.no-fuel.has-actual { min-width: 989px; }
 
 .plan-week-row {
   display: grid;
@@ -509,19 +475,6 @@ a { color: inherit; }
   .log-grid.cross { grid-template-columns: 56px 1fr 56px 64px 70px; }
   .log-grid.cross > .col-type, .log-grid.cross > .col-pace { display: block; }
   .log-grid.cross > .col-elev, .log-grid.cross > .col-rpe { display: none; }
-  .race-grid {
-    grid-template-columns: minmax(100px, 1.2fr) 40px minmax(150px, 1.3fr) minmax(110px, 1fr);
-    gap: 10px;
-  }
-  .race-grid > .col-seg, .race-grid > .col-stop, .race-grid > .col-pace, .race-grid > .col-goal, .race-grid > .col-fuel, .race-grid > .col-flags { display: none; }
-  /* what actually happened outranks the projection's edges on a phone — the
-     archived table keeps "actual" and drops nothing else for it */
-  .race-grid.has-actual {
-    grid-template-columns: minmax(90px, 1.1fr) 36px minmax(140px, 1.2fr) 62px minmax(104px, 0.9fr);
-  }
-  /* the desktop min-width floor would force the collapsed 4-column layout
-     to scroll on every phone — the narrow template fits natively */
-  .race-table > .race-grid { min-width: 0; }
   .climb-grid { grid-template-columns: repeat(2, 1fr); }
 
   /* the road ahead's per-week row: at the desktop 4-track template, "focus"
@@ -613,4 +566,70 @@ a { color: inherit; }
   .settings-tab { border-left: 0; border-bottom: 2px solid transparent; white-space: nowrap; }
   .settings-tab.active { border-bottom-color: var(--lamp); }
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Race tab, simplified: verdict lines that open (race/Disclose.tsx), */
+/*  the plan's headline and cards, and one-line station rows.          */
+/* ------------------------------------------------------------------ */
+.disclose { border-top: 1px solid var(--edge); }
+.disclose:first-child { border-top: 0; }
+.disclose-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 18px; text-align: left; }
+.disclose-head:hover { background: var(--panel-raise); }
+.disclose-head:focus-visible, .station-name:focus-visible { outline: 2px solid var(--lamp); outline-offset: -2px; }
+.disclose-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.disclose-verdict { flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.4; color: var(--mist); }
+.disclose-more { font-size: 9px; color: var(--mist-dim); flex-shrink: 0; }
+.disclose-body { padding: 4px 18px 18px 38px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+.plan-lede { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 16px; }
+.plan-headline { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: clamp(24px, 3vw, 34px); letter-spacing: -0.02em; line-height: 1.1; color: var(--mist); }
+.plan-sub { margin: 0; font-size: 15px; line-height: 1.5; color: var(--mist-dim); }
+.plan-cards { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.plan-card { flex: 1 1 220px; min-width: 0; background: var(--panel); border: 1px solid var(--edge); padding: 14px 16px; }
+.plan-card-big { font-family: var(--font-display); font-weight: 600; font-size: 22px; letter-spacing: -0.02em; margin-top: 4px; color: var(--mist); }
+.plan-card-big small { font-family: var(--font-body); font-weight: 400; font-size: 13px; letter-spacing: 0; color: var(--mist-dim); margin-left: 6px; }
+.plan-card-note { font-size: 12.5px; line-height: 1.45; color: var(--mist-dim); margin-top: 4px; }
+.plan-tune { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 14px; font-size: 13.5px; line-height: 1.5; color: var(--mist-dim); }
+.plan-knobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 16px 22px; margin-bottom: 14px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--edge); }
+.plan-knob { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13px; color: var(--mist); }
+.plan-knob > label > span:first-child, .plan-knob > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-knob input[type="range"] { width: 100%; accent-color: var(--lamp); }
+.plan-knob-hint { font-size: 11.5px; line-height: 1.45; color: var(--mist-mute); }
+
+.station-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) 56px minmax(168px, 1.2fr) 64px minmax(104px, 0.9fr) 96px;
+  gap: 12px;
+  align-items: center;
+  padding: 0 18px;
+}
+.station-grid.has-actual { grid-template-columns: minmax(0, 2.2fr) 56px minmax(168px, 1.2fr) 76px 64px minmax(104px, 0.9fr) 96px; }
+.station-grid.no-fuel { grid-template-columns: minmax(0, 2.2fr) 56px minmax(168px, 1.2fr) 64px 96px; }
+.station-grid.no-fuel.has-actual { grid-template-columns: minmax(0, 2.2fr) 56px minmax(168px, 1.2fr) 76px 64px 96px; }
+.station-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 44px; padding: 6px 0; min-width: 0; text-align: left; }
+.station-name:hover .station-title { color: var(--lamp); }
+.station-title { font-size: 14px; font-weight: 600; color: var(--mist); }
+.station-mark { width: 10px; font-family: var(--font-mono); font-size: 12px; color: var(--lamp); flex-shrink: 0; }
+.eta-range { color: var(--mist-mute); font-size: 11px; margin-left: 6px; white-space: nowrap; }
+.station-more { padding: 2px 18px 16px 36px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.station-note { margin: 0; max-width: 68ch; font-size: 13.5px; line-height: 1.55; color: var(--mist-dim); }
+.station-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px 24px; margin: 0; }
+.station-facts > .wide { grid-column: 1 / -1; max-width: 76ch; }
+.station-facts dt { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--mist-mute); margin-bottom: 3px; }
+.station-facts dd { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--mist); min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .station-grid, .station-grid.no-fuel { grid-template-columns: minmax(0, 1.6fr) 44px minmax(132px, 1.1fr) 84px; gap: 10px; }
+  .station-grid.has-actual, .station-grid.no-fuel.has-actual { grid-template-columns: minmax(0, 1.4fr) 40px minmax(132px, 1.1fr) 66px 78px; }
+  .station-grid > .col-stop, .station-grid > .col-carry { display: none; }
+  /* the range stacks under the ETA: side by side it outgrows the track */
+  .eta-range { display: block; margin-left: 0; }
+}
+@media (max-width: 600px) {
+  /* the ETA track fits the range stacked under it ("11:14p–2:00a+1") */
+  .station-grid, .station-grid.no-fuel { grid-template-columns: minmax(0, 1fr) 38px 104px; gap: 8px; padding: 0 12px; }
+  .station-grid.has-actual, .station-grid.no-fuel.has-actual { grid-template-columns: minmax(0, 1fr) 34px 104px 58px; }
+  .station-grid > .col-margin { display: none; }
+  .station-more { padding: 2px 12px 14px 12px; }
+  .disclose-body { padding-left: 18px; }
 }
