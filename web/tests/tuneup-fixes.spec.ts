@@ -181,14 +181,11 @@ test.describe('tune-up fixes (round 4)', () => {
     const measuredKm = bannerText.match(/measures ([\d,.]+) km/i)?.[1]
     expect(measuredKm, bannerText).toBeTruthy()
 
-    // .race-table's direct-child divs are [header, one row per station, a
-    // totals footer] — a tune-up has exactly one station ("Finish", the
-    // quick form's only synthesized one), so index 1 is it. (.last() would
-    // grab the totals footer instead — it also renders inside .race-table,
-    // and its own label text ends in "…at finish".)
-    const stationRow = page.locator('.race-table > div').nth(1)
+    // a tune-up has exactly one station ("Finish", the quick form's only
+    // synthesized one), so the first station row is it
+    const stationRow = page.locator('.station-row').first()
     await expect(stationRow.getByText('Finish', { exact: true })).toBeVisible()
-    const rowDistance = await stationRow.locator('> span').first().innerText()
+    const rowDistance = await stationRow.locator('.col-km').innerText()
     expect(
       rowDistance,
       `the Finish row's distance (${rowDistance} km) must equal the course-measured distance the banner cites (${measuredKm} km), not the declared 10 mi`,

@@ -1,26 +1,23 @@
 import { useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { useUnits, useMeasuredWidth, useRefresh, relativeAgo } from "../data";
+import { useUnits, useMeasuredWidth, useRefresh } from "../data";
 import { SectionTag, Contours } from "../atoms";
 import { useCrewBase, useRaceResult } from "./useRaceData";
 import { useRacePlan } from "./useRacePlan";
-import { gmapsDirectionsUrl } from "./links";
+import { PlanSummary } from "./PlanSummary";
+import { PlanTuning } from "./PlanTuning";
+import { StationTable, type PlanDoc } from "./StationTable";
+import { marginColor } from "./planBits";
 import { CrewSheet } from "./CrewSheet";
-import { CrewExportButton } from "../crew/ExportButton";
 import { RunnerCard } from "./RunnerCard";
 import { FuelCard } from "./FuelCard";
 import { DropBagCard } from "./DropBagCard";
-import { fmtCarry } from "./nutrition";
 import { useRunCourseAgain } from "./runCourseAgain";
-import { courseHasCutoffs, cutoffSourceLabel } from "./cutoffSource";
-import { isTuneUp, type VisibleColumns } from "./features";
+import { isTuneUp } from "./features";
 import {
   projectRace, nightIntervals,
   fmtElapsed, raceClockHM,
-  restraintWindowMi, raceDistanceMi, RESTRAINT_FATIGUE_PAYOFF,
-  type StationProjection,
 } from "./pacing";
-import { ALTITUDE_THRESHOLD_FT } from "./altitude";
 import type { Course } from "./types";
 
 /** m:ss from seconds — rounds to whole seconds FIRST (independent
@@ -35,40 +32,6 @@ const fmtPaceS = (s: number) => {
 /*  profile, aid stations, night, cutoffs, and arrival windows         */
 /*  projected from the athlete's own pacing fit.                       */
 /* ------------------------------------------------------------------ */
-
-function fmtDrive(min: number): string {
-  return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m`;
-}
-
-function marginColor(marginH: number | null): string {
-  if (marginH == null) return "var(--mist-mute)";
-  if (marginH < 0) return "var(--ember)";
-  if (marginH < 2) return "var(--lamp)";
-  return "var(--pine)";
-}
-
-function FlagChip({ label, color }: { label: string; color: string }) {
-  return (
-    <span className="eyebrow" style={{ fontSize: 8, color, border: `1px solid ${color}`, padding: "1px 4px", whiteSpace: "nowrap" }}>
-      {label}
-    </span>
-  );
-}
-
-/* A station row carries the flags this RACE has, not the ones its chart
-   row happens to set: an aid chart copied from a crewed edition can leave
-   `crew: true` on a year that forbids crew, and a CREW chip nobody may use
-   is worse than no chip. H₂O and NO AID are unconditional — they describe
-   the station itself, not an optional feature. */
-function stationFlags(s: StationProjection["station"], cols: VisibleColumns) {
-  const flags: { label: string; color: string }[] = [];
-  if (cols.crew && (s.crew || s.crew_only)) flags.push({ label: "CREW", color: "var(--pine)" });
-  if (cols.drop_bag && s.drop_bag) flags.push({ label: "DROP", color: "var(--lamp)" });
-  if (cols.pacers && s.pacers) flags.push({ label: "PACER", color: "var(--creek)" });
-  if (s.water_only) flags.push({ label: "H₂O", color: "var(--mist-mute)" });
-  if (s.crew_only) flags.push({ label: "NO AID", color: "var(--mist-mute)" });
-  return flags;
-}
 
 /* ---- profile chart ---- */
 
@@ -443,9 +406,8 @@ export function RacePlanner() {
   // projection + fuel wiring is shared with the nutrition view — see
   // useRacePlan.ts. Both views must agree to the minute, so there is exactly
   // one projectRace/planFuel call and one set of persisted sliders.
-  const { course, missing, error, fit, proj, nutrition, fuelPlan, settings, set,
-    paceGrade, paceGradeError, nutritionError, nutritionSource, physiologyError, features, panels, columns,
-    raceConfig, sun, acclimation } = useRacePlan();
+  const { course, missing, error, fit, proj, nutrition, fuelPlan, nutritionSource, features, panels,
+    raceConfig } = useRacePlan();
   const { reload } = useRefresh();
   // D8: "no course data" used to just tell the athlete to run a shell
   // command — the empty state now offers the same free, deterministic
@@ -475,7 +437,6 @@ export function RacePlanner() {
     }
     return m;
   }, [result]);
-  const hasActual = actualByStation.size > 0;
 
   /* The reduced planner (PRD-v2 §3). A tune-up's crew sheet, drop-bag card
      and caffeine schedule are already gone — features.ts defaults them off
@@ -491,46 +452,9 @@ export function RacePlanner() {
   const tuneUp = isTuneUp(raceConfig);
   const showFuel = !tuneUp || nutritionSource !== "default";
 
-  const gridClass = "race-grid" + (hasActual ? " has-actual" : "") + (showFuel ? "" : " no-fuel");
-  const { fatigue, calibration, restraint, goalH, altitude, acclimationOverride,
-    aidStopMin, crewStopMin, stopOverrides } = settings;
-  const { fatigue: setFatigue, calibration: setCalibration, restraint: setRestraint,
-    goalH: setGoalH, altitude: setAltitude, acclimationOverride: setAcclimationOverride,
-    aidStopMin: setAidStopMin, crewStopMin: setCrewStopMin,
-    stopOverride: setStopOverride, clearStopOverrides } = set;
-  // Where the acclimation day count came from, in the fewest words that can
-  // still be argued with. The distinction matters: "4 days" off the calendar
-  // is evidence, "1 day" off the default is an assumption the athlete may
-  // never have noticed being made for them.
-  const acclimSource =
-    acclimation.source === "calendar" ? `from calendar (${acclimation.event ?? "travel event"})`
-    : acclimation.source === "override" ? "your override"
-    : "default — the night before";
-  // The altitude slider appears only where the model would do something: a
-  // course that never gets above the threshold would give it a knob wired to
-  // nothing (same rule as the crew-stop number on a crewless race). The test
-  // is the COURSE's elevation, not the knob's value, so turning the term down
-  // to 0 doesn't make the control that did it disappear.
-  // (null already when the race declares features.altitude: false — see
-  // useRacePlan's projectRace call)
-  const alt = proj?.altitude ?? null;
-  const showAltitude = alt != null && alt.max_seg_ele_ft > ALTITUDE_THRESHOLD_FT;
   // one printable document at a time — the print-isolation body classes
   // (crew-printing / card-printing) must never coexist
-  const [openDoc, setOpenDoc] = useState<null | "crew" | "card" | "fuel" | "drops">(null);
-  // the hold-back window is a fraction of THIS race (tt-yib.9), so the copy
-  // that names its miles has to be computed, not typed
-  const restraintWin = course ? restraintWindowMi(raceDistanceMi(course)) : null;
-  // "cutoffs from …" names the document they came from — shared with the
-  // crew sheet's own footer (CrewSheet.tsx) via cutoffSource.ts, so the two
-  // views can never again disagree about whether there is a cutoff to
-  // attribute in the first place (round 4 finding 12). Plain expressions
-  // (not useMemo): they have to run unconditionally above the early return
-  // below, and a scan of a handful of `sources`/`aid_stations` entries needs
-  // no memoizing.
-  const hasCutoffs = course ? courseHasCutoffs(course) : false;
-  const cutoffSource = course ? cutoffSourceLabel(course, { editionYear: raceConfig.edition_year }) : "";
-
+  const [openDoc, setOpenDoc] = useState<null | PlanDoc>(null);
   if (missing || !course) {
     return (
       <section>
@@ -579,140 +503,9 @@ export function RacePlanner() {
     );
   }
 
-  const stats: { label: string; value: string; color?: string }[] = proj ? [
-    { label: "best case", value: race.clock(proj.finish_h.best), color: "var(--pine)" },
-    { label: "expected", value: race.clock(proj.finish_h.avg), color: "var(--lamp)" },
-    { label: "worst case", value: race.clock(proj.finish_h.worst), color: "var(--ember)" },
-    { label: "expected elapsed", value: fmtElapsed(proj.finish_h.avg) },
-    { label: "time stopped", value: fmtElapsed(proj.stopped_h) },
-    // proj.goal_h (not raw goalH): an infeasible typed goal reports "—"
-    // here just like the table, instead of a confident header time
-    { label: "goal", value: proj.goal_h != null ? `${fmtElapsed(proj.goal_h)} → ${race.clock(proj.goal_h)}` : "—", color: "var(--creek)" },
-  ] : [];
-
-  const numInput = (value: number, set: (n: number) => void, min: number, max: number, w = 44) => (
-    <input
-      type="number" min={min} max={max} step={1} value={value}
-      // HTML min/max don't constrain TYPED values — clamp here so a typed
-      // "-10" can't reach the model and break ETA monotonicity
-      onChange={(e) => set(Math.min(max, Math.max(min, Number(e.target.value) || 0)))}
-      className="numerals"
-      style={{
-        width: w, background: "var(--night-deep)", border: "1px solid var(--edge-bright)",
-        color: "var(--mist)", fontSize: 11, padding: "3px 6px",
-      }}
-    />
-  );
-
   return (
     <section>
-      <SectionTag
-        right={
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-            <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-              title="race-pace calibration — training runs are stronger efforts than race-sustainable pace, so every projected pace is slowed by this much">
-              race-cal +{calibration.toFixed(1)}%
-              <input
-                type="range" min={0} max={12} step={0.5} value={calibration}
-                onChange={(e) => setCalibration(Number(e.target.value))}
-                style={{ width: 70, accentColor: "var(--lamp)" }}
-              />
-            </label>
-            <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-              title={`deliberate first-half hold-back — this much slower than model pace through mile ${restraintWin?.fullMi.toFixed(0) ?? "?"} (tapering off by ${restraintWin?.endMi.toFixed(0) ?? "?"}); restrained miles also age the fatigue clock less, flattening the late-race fade`}>
-              hold-back +{restraint.toFixed(1)}%
-              <input
-                type="range" min={0} max={15} step={0.5} value={restraint}
-                onChange={(e) => setRestraint(Number(e.target.value))}
-                style={{ width: 70, accentColor: "var(--lamp)" }}
-              />
-            </label>
-            {showAltitude && (
-              <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                title={`how much of the modeled altitude penalty to apply — 100% is the published curve (nothing below ${u.elev(ALTITUDE_THRESHOLD_FT)} ${u.elevUnit}, then a per-${u.system === "metric" ? "300 m" : "1,000 ft"} cost above your acclimated elevation), 0% switches the term off. This course peaks at a ${u.elev(alt.max_seg_ele_ft)} ${u.elevUnit} segment; at ${altitude}% the model adds ${fmtElapsed(alt.added_h)} to the expected finish.`}>
-                altitude {altitude.toFixed(0)}%
-                <input
-                  type="range" min={0} max={150} step={5} value={altitude}
-                  onChange={(e) => setAltitude(Number(e.target.value))}
-                  style={{ width: 70, accentColor: "var(--lamp)" }}
-                />
-              </label>
-            )}
-            {/* Days at altitude before the gun — the other half of the term
-                the slider above scales. Shown beside it because the two are
-                read together: 12,000 ft after four days and 12,000 ft after
-                one are different races, and the athlete cannot check the
-                second number unless the planner prints where it came from. */}
-            {showAltitude && (
-              <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                title={`days at altitude before race day, scaling the penalty down the acclimatization curve (about half the available relief by day 3, ~90% by day 14 — and it is never total). Currently ${acclimation.days} day${acclimation.days === 1 ? "" : "s"}, ${acclimSource}${acclimation.arrivalDate ? `, arriving ${acclimation.arrivalDate}` : ""}. Type a number to override it; the × puts it back.`}>
-                acclim
-                <input
-                  type="number" min={0} max={60} step={1} value={acclimation.days}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    // an emptied field is "no override", not zero days
-                    if (raw.trim() === "") { setAcclimationOverride(null); return; }
-                    setAcclimationOverride(Math.min(60, Math.max(0, Math.floor(Number(raw) || 0))));
-                  }}
-                  className="numerals"
-                  style={{
-                    width: 42, background: "var(--night-deep)", border: "1px solid var(--edge-bright)",
-                    color: "var(--mist)", fontSize: 11, padding: "3px 6px",
-                  }}
-                />
-                d
-                <span style={{ color: acclimation.source === "default" ? "var(--mist-mute)" : "var(--creek)" }}>
-                  {acclimation.source}
-                </span>
-                {acclimationOverride != null && (
-                  <button
-                    type="button"
-                    onClick={() => setAcclimationOverride(null)}
-                    title={acclimation.derived
-                      ? `back to the derived ${acclimation.derived.days_at_altitude} day${acclimation.derived.days_at_altitude === 1 ? "" : "s"} (${acclimation.derived.source})`
-                      : "clear the override"}
-                    style={{
-                      background: "none", border: "none", color: "var(--mist-mute)",
-                      cursor: "pointer", fontSize: 11, padding: 0, lineHeight: 1,
-                    }}
-                  >×</button>
-                )}
-              </label>
-            )}
-            <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              fatigue +{fatigue.toFixed(1)}%/10{u.distUnit}
-              <input
-                type="range" min={0} max={10} step={0.5} value={fatigue}
-                onChange={(e) => setFatigue(Number(e.target.value))}
-                style={{ width: 70, accentColor: "var(--lamp)" }}
-              />
-            </label>
-            {/* the second number is the crew+drop-bag stop; with neither on
-                the course it would be a knob wired to nothing */}
-            <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-              title={columns.crew || columns.drop_bag
-                ? "fresh stop minutes at a regular aid station / at crew+drop-bag stations — stops stretch late-race with fatigue"
-                : "fresh stop minutes at an aid station — stops stretch late-race with fatigue"}>
-              stops {numInput(aidStopMin, setAidStopMin, 0, 30)}
-              {(columns.crew || columns.drop_bag) && <>/{numInput(crewStopMin, setCrewStopMin, 0, 45)}</>}m
-            </label>
-            <label className="eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              goal
-              <input
-                type="number" min={20} max={38} step={0.5} value={goalH}
-                onChange={(e) => setGoalH(Math.max(0, Number(e.target.value) || 0))}
-                className="numerals"
-                style={{
-                  width: 52, background: "var(--night-deep)", border: "1px solid var(--edge-bright)",
-                  color: "var(--mist)", fontSize: 11, padding: "3px 6px",
-                }}
-              />
-              h
-            </label>
-          </span>
-        }
-      >
+      <SectionTag>
         {tuneUp ? "tune-up planner" : "race planner"} — {race.short} · {u.dist(course.distance_mi, 0)} {u.distUnit} · {u.elev(course.gain_ft)} {u.elevUnit}↑
         {tuneUp && raceConfig.parent_slug ? ` · inside ${raceConfig.parent_slug}` : ""}
       </SectionTag>
@@ -770,19 +563,11 @@ export function RacePlanner() {
         </div>
       )}
 
+      <PlanSummary />
+      <PlanTuning />
+
       <div className="panel notch" style={{ overflow: "hidden" }}>
         <Contours seed={7} opacity={0.07} />
-
-        {proj && (
-          <div style={{ position: "relative", display: "flex", flexWrap: "wrap", borderBottom: "1px solid var(--edge)" }}>
-            {stats.map((s, i) => (
-              <div key={s.label} style={{ padding: "12px 20px", borderLeft: i > 0 ? "1px solid var(--edge)" : "none", flex: "1 1 auto" }}>
-                <div className="eyebrow" style={{ fontSize: 8, letterSpacing: "0.22em" }}>{s.label}</div>
-                <div className="numerals" style={{ fontSize: 15, fontWeight: 600, color: s.color ?? "var(--mist)", marginTop: 2 }}>{s.value}</div>
-              </div>
-            ))}
-          </div>
-        )}
 
         <div style={{ position: "relative", padding: "4px 0 0" }}>
           <ProfileChart course={course} proj={proj} night={features.night} />
@@ -797,393 +582,7 @@ export function RacePlanner() {
         )}
       </div>
 
-      {/* station table */}
-      {proj && (
-        <div className="panel race-table" style={{ marginTop: 14 }}>
-          <div className={gridClass} style={{ padding: "10px 18px", borderBottom: "1px solid var(--edge-bright)" }}>
-            <span className="eyebrow" style={{ fontSize: 8.5 }}>station</span>
-            <span className="eyebrow" style={{ fontSize: 8.5, textAlign: "right" }}>{u.distUnit}</span>
-            <span className="eyebrow col-seg" style={{ fontSize: 8.5, textAlign: "right" }}>{u.elevUnit}↑ seg</span>
-            <span className="eyebrow col-stop" style={{ fontSize: 8.5, textAlign: "right" }}>stop min</span>
-            <span className="eyebrow col-pace" style={{ fontSize: 8.5, textAlign: "right" }}
-              title={`projected pace over this split (top) and the pace needed to hit the goal (below, when a goal is set) — min${u.paceUnit}, fatigue + hold-back included`}>
-              pace {u.paceUnit}
-            </span>
-            <span className="eyebrow" style={{ fontSize: 8.5, display: "grid", gridTemplateColumns: "1fr 1fr 1.15fr", gap: 8 }}>
-              <span style={{ textAlign: "right", color: "var(--pine)" }}>best</span>
-              <span style={{ textAlign: "right" }}>eta</span>
-              <span style={{ textAlign: "right", color: "var(--ember)" }}>worst</span>
-            </span>
-            {hasActual && (
-              <span className="eyebrow col-actual" style={{ fontSize: 8.5, textAlign: "right", color: "var(--mist)" }}
-                title="when you actually reached this station — the linked Strava track's first pass within 150 m, or the official split where one was entered">
-                actual
-              </span>
-            )}
-            <span className="eyebrow col-goal" style={{ fontSize: 8.5, textAlign: "right" }}>goal</span>
-            <span className="eyebrow" style={{ fontSize: 8.5, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <span style={{ textAlign: "right" }}>cutoff</span>
-              <span>margin</span>
-            </span>
-            {showFuel && <span className="eyebrow col-fuel" style={{ fontSize: 8.5, textAlign: "right" }}
-              title="fuel carried OUT of the previous refill for this split — carb target, Gels/Bloks/tabs beyond the drink mix, heat-adjusted fluid + fill code counting every flask (M mix · W plain water · ↑ drink at aid before leaving); constants in nutrition.json">
-              fuel
-            </span>}
-            <span className="eyebrow col-flags" style={{ fontSize: 8.5 }}>access</span>
-          </div>
-          {proj.stations.map((sp, i) => {
-            const s = sp.station;
-            const missedWorst = sp.cutoff_margin_worst_h != null && sp.cutoff_margin_worst_h < 0;
-            return (
-              <div
-                key={s.name}
-                className={gridClass}
-                style={{
-                  padding: "10px 18px",
-                  borderTop: i > 0 ? "1px solid var(--edge)" : "none",
-                  borderLeft: missedWorst ? "2px solid var(--ember)" : "2px solid transparent",
-                }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLDivElement).style.background = "var(--panel-raise)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLDivElement).style.background = "transparent")}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <span style={{ fontSize: 13, fontWeight: 500, display: "block" }}>{s.name}</span>
-                  {s.notes && <span className="numerals" style={{ fontSize: 9, color: "var(--mist-mute)" }}>{s.notes}</span>}
-                </div>
-                <span className="numerals" style={{ fontSize: 12.5, fontWeight: 600, textAlign: "right" }}>{u.dist(s.total_mi)}</span>
-                <span className="numerals col-seg" style={{ fontSize: 11.5, color: "var(--mist-dim)", textAlign: "right" }}>
-                  {sp.seg_gain_ft > 0 ? `+${u.elev(sp.seg_gain_ft)}` : "—"}
-                </span>
-                <span className="col-stop" style={{ textAlign: "right" }}>
-                  {i < proj.stations.length - 1 ? (
-                    <input
-                      type="number" min={0} max={120} step={1}
-                      value={sp.stop_min}
-                      title={stopOverrides[s.name] != null
-                        ? "custom stop — clear the field to restore the default"
-                        : "default stop (scales with fatigue) — edit to set your own"}
-                      onChange={(e) => setStopOverride(s.name, e.target.value === "" ? null : Math.min(120, Math.max(0, Number(e.target.value) || 0)))}
-                      className="numerals"
-                      style={{
-                        width: 42, textAlign: "right", fontSize: 11, padding: "3px 5px",
-                        background: "var(--night-deep)",
-                        border: `1px solid ${stopOverrides[s.name] != null ? "var(--lamp)" : "var(--edge-bright)"}`,
-                        color: stopOverrides[s.name] != null ? "var(--lamp)" : "var(--mist)",
-                      }}
-                    />
-                  ) : (
-                    <span className="numerals" style={{ fontSize: 11.5, color: "var(--mist-mute)" }}>—</span>
-                  )}
-                </span>
-                <span
-                  className="numerals col-pace" style={{ fontSize: 11.5, textAlign: "right" }}
-                  title={sp.seg_mi > 0.01
-                    ? `split pace ${u.paceUnit}: best ${u.paceFmt(sp.seg_pace_best_s_per_mi, 1)} · expected ${u.paceFmt(sp.seg_pace_s_per_mi, 1)} · worst ${u.paceFmt(sp.seg_pace_worst_s_per_mi, 1)}${sp.goal_pace_s_per_mi != null ? ` · goal ${u.paceFmt(sp.goal_pace_s_per_mi, 1)}` : ""} — these are the paces behind the arrival columns`
-                    : undefined}
-                >
-                  {sp.seg_mi > 0.01 ? (
-                    <>
-                      <span style={{ display: "block", fontWeight: 600 }}>{u.paceFmt(sp.seg_pace_s_per_mi, 1)}</span>
-                      {sp.goal_pace_s_per_mi != null && (
-                        <span style={{ display: "block", fontSize: 9.5, color: "var(--creek)" }}>{u.paceFmt(sp.goal_pace_s_per_mi, 1)}</span>
-                      )}
-                    </>
-                  ) : (
-                    <span style={{ color: "var(--mist-mute)" }}>—</span>
-                  )}
-                </span>
-                <span className="numerals" style={{ fontSize: 11.5, display: "grid", gridTemplateColumns: "1fr 1fr 1.15fr", gap: 8, whiteSpace: "nowrap" }}>
-                  <span style={{ color: "var(--pine)", textAlign: "right" }}>{race.clock(sp.eta_h.best)}</span>
-                  <span style={{ fontWeight: 700, textAlign: "right" }}>{race.clock(sp.eta_h.avg)}</span>
-                  <span style={{ color: "var(--ember)", textAlign: "right" }}>{race.clock(sp.eta_h.worst)}</span>
-                </span>
-                {hasActual && (() => {
-                  const actual = actualByStation.get(s.name);
-                  // vs the EXPECTED arrival — the one number in the band that
-                  // claims to be the answer rather than an edge
-                  const delta = actual ? actual.h - sp.eta_h.avg : null;
-                  return (
-                    <span className="numerals col-actual" style={{ fontSize: 11.5, textAlign: "right", whiteSpace: "nowrap" }}
-                      title={actual
-                        ? `reached at ${fmtElapsed(actual.h)} elapsed (${actual.source}) · expected ${fmtElapsed(sp.eta_h.avg)}`
-                        : "the linked track never came within 150 m of this station"}>
-                      {actual ? (
-                        <>
-                          <span style={{ display: "block", fontWeight: 600 }}>{race.clock(actual.h)}</span>
-                          {delta != null && (
-                            <span style={{ display: "block", fontSize: 9.5, color: delta <= 0 ? "var(--pine)" : "var(--ember)" }}>
-                              {delta >= 0 ? "+" : "−"}{fmtElapsed(Math.abs(delta))}
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span style={{ color: "var(--mist-mute)" }}>—</span>
-                      )}
-                    </span>
-                  );
-                })()}
-                <span className="numerals col-goal" style={{ fontSize: 11.5, color: "var(--creek)", textAlign: "right" }}>
-                  {sp.goal_eta_h != null ? race.clock(sp.goal_eta_h) : "—"}
-                </span>
-                <span className="numerals" style={{ fontSize: 11.5, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, whiteSpace: "nowrap" }}>
-                  <span style={{ textAlign: "right" }}>
-                    {s.cutoff_h != null ? race.clock(s.cutoff_h) : <span style={{ color: "var(--mist-mute)" }}>—</span>}
-                  </span>
-                  <span style={{ color: marginColor(sp.cutoff_margin_h) }}>
-                    {sp.cutoff_margin_h != null
-                      ? `${sp.cutoff_margin_h >= 0 ? "+" : "−"}${fmtElapsed(Math.abs(sp.cutoff_margin_h))}`
-                      : ""}
-                  </span>
-                </span>
-                {showFuel && <span className="numerals col-fuel" style={{ fontSize: 10.5, textAlign: "right" }}
-                  title={(() => {
-                    const f = fuelPlan?.segments.find((seg) => seg.toIdx === i);
-                    if (!f) return "no resupply here (no-crew plan) — this station is covered by the carry from the previous refill point";
-                    return `${f.from} → ${f.to}${f.via.length ? ` (thru ${f.via.join(", ")} — no resupply)` : ""} · ${fmtCarry(f.carryH)} carry: ${f.carb_g}g carb target (drink ~${f.liquid_carb_g}g), ${f.gels} gel + ${f.bloks} blok pk, ${f.salt_tabs} tab, ${(f.fluid_ml / 1000).toFixed(1)}L fluid${f.water_note ? ` (${f.water_note})` : ""}${f.heat ? " · heat-adjusted" : ""}${f.night ? " · overnight" : ""} · FILL ${f.fill} — every flask you leave with (M = mix, W = plain water)${f.preloads.map((p) => ` · DRINK ${p.ml}mL AT ${p.at ? p.at.toUpperCase() : "THE AID"}`).join("")}${f.ration ? " · RATION: demand exceeds flasks + pre-load" : ""} · ${f.supplement}`;
-                  })()}>
-                  {(() => {
-                    const f = fuelPlan?.segments.find((seg) => seg.toIdx === i);
-                    if (!f) return <span style={{ color: "var(--mist-mute)" }}>—</span>;
-                    const units = [f.gels > 0 ? `${f.gels}G` : "", f.bloks > 0 ? `${f.bloks}B` : ""].filter(Boolean).join("+");
-                    return (
-                      <>
-                        <span style={{ display: "block", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          {f.carb_g}g{units ? ` · ${units}` : ""}{f.salt_tabs > 0 ? ` ${f.salt_tabs}t` : ""}
-                        </span>
-                        <span style={{ display: "block", fontSize: 9, whiteSpace: "nowrap", color: f.extra_fill ? "var(--ember)" : "var(--mist-dim)", fontWeight: f.extra_fill ? 700 : 400 }}>
-                          {(f.fluid_ml / 1000).toFixed(1)}L {f.fill}{f.preloads.length > 0 ? "↑" : ""}
-                        </span>
-                      </>
-                    );
-                  })()}
-                </span>}
-                <span className="col-flags" style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
-                  <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
-                    {stationFlags(s, columns).map((f) => <FlagChip key={f.label} label={f.label} color={f.color} />)}
-                  </span>
-                  {columns.crew && crewBase?.base && crewBase.drives[s.name] && (
-                    s.lat != null && s.lon != null ? (
-                      <a
-                        className="numerals"
-                        href={gmapsDirectionsUrl(crewBase.base.address, s.lat, s.lon)}
-                        target="_blank" rel="noopener noreferrer"
-                        title={`google maps directions from ${crewBase.base.address} · ${u.dist(crewBase.drives[s.name].mi, 0)} ${u.distUnit} (OSRM estimate)`}
-                        style={{ fontSize: 9, color: "var(--creek)", textDecoration: "none", borderBottom: "1px dotted var(--creek)" }}
-                      >
-                        ⌂ drive {fmtDrive(crewBase.drives[s.name].min)} ↗
-                      </a>
-                    ) : (
-                      <span className="numerals" style={{ fontSize: 9, color: "var(--creek)" }}>
-                        ⌂ drive {fmtDrive(crewBase.drives[s.name].min)}
-                      </span>
-                    )
-                  )}
-                </span>
-              </div>
-            );
-          })}
-          {/* totals: elapsed-at-finish per scenario, aligned under the ETA columns */}
-          <div className="race-grid" style={{ padding: "11px 18px", borderTop: "1px solid var(--edge-bright)" }}>
-            <span className="eyebrow" style={{ fontSize: 8.5 }}>total elapsed at finish</span>
-            <span />
-            <span className="col-seg" />
-            <span className="col-stop" />
-            <span className="numerals col-pace" style={{ fontSize: 11.5, textAlign: "right" }}
-              title={`overall moving pace, min${u.paceUnit} (stops excluded)`}>
-              {(() => {
-                const totalMi = proj.stations[proj.stations.length - 1].station.total_mi;
-                const movingH = proj.finish_h.avg - proj.stopped_h;
-                return (
-                  <>
-                    <span style={{ display: "block", fontWeight: 600 }}>{u.paceFmt((movingH * 3600) / totalMi, 1)}</span>
-                    {proj.goal_h != null && (
-                      <span style={{ display: "block", fontSize: 9.5, color: "var(--creek)" }}>
-                        {u.paceFmt(((proj.goal_h - proj.stopped_h) * 3600) / totalMi, 1)}
-                      </span>
-                    )}
-                  </>
-                );
-              })()}
-            </span>
-            <span className="numerals" style={{ fontSize: 12, fontWeight: 600, display: "grid", gridTemplateColumns: "1fr 1fr 1.15fr", gap: 8, whiteSpace: "nowrap" }}>
-              <span style={{ color: "var(--pine)", textAlign: "right" }}>{fmtElapsed(proj.finish_h.best)}</span>
-              <span style={{ textAlign: "right" }}>{fmtElapsed(proj.finish_h.avg)}</span>
-              <span style={{ color: "var(--ember)", textAlign: "right" }}>{fmtElapsed(proj.finish_h.worst)}</span>
-            </span>
-            <span className="numerals col-goal" style={{ fontSize: 12, fontWeight: 600, color: "var(--creek)", textAlign: "right" }}>
-              {proj.goal_h != null ? fmtElapsed(proj.goal_h) : "—"}
-            </span>
-            <span className="numerals" style={{ fontSize: 11.5, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, whiteSpace: "nowrap" }}>
-              {(() => {
-                const fin = proj.stations[proj.stations.length - 1];
-                return fin?.station.cutoff_h != null ? (
-                  <>
-                    <span style={{ textAlign: "right" }}>{fmtElapsed(fin.station.cutoff_h)}</span>
-                    <span style={{ color: marginColor(fin.cutoff_margin_h) }}>
-                      {fin.cutoff_margin_h != null
-                        ? `${fin.cutoff_margin_h >= 0 ? "+" : "−"}${fmtElapsed(Math.abs(fin.cutoff_margin_h))}`
-                        : ""}
-                    </span>
-                  </>
-                ) : <span />;
-              })()}
-            </span>
-            {showFuel && <span className="numerals col-fuel" style={{ fontSize: 10.5, textAlign: "right" }}
-              title={panels.drop_bag_card
-                ? "race totals from the fuel plan — distributed across the drop bags (see ⎙ drop bags 3×5)"
-                : "race totals from the fuel plan — no drop bags on this course, so this is what you carry and what gets restocked at aid"}>
-              {fuelPlan && (
-                <>
-                  <span style={{ display: "block", fontWeight: 600, whiteSpace: "nowrap" }}>{fuelPlan.total_gels}G+{fuelPlan.total_bloks}B {fuelPlan.total_tabs}t</span>
-                  <span style={{ display: "block", fontSize: 9, whiteSpace: "nowrap", color: "var(--mist-dim)" }}>{fuelPlan.total_hcf_scoops} hcf</span>
-                </>
-              )}
-            </span>}
-            <span className="col-flags" />
-          </div>
-
-          {/* totals row — one line, left-aligned */}
-          <div style={{ padding: "11px 18px", borderTop: "1px solid var(--edge)", display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
-            <span className="eyebrow" style={{ fontSize: 8.5 }}>total planned aid-station time</span>
-            <span className="numerals" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--lamp)" }}>
-              {fmtElapsed(proj.stopped_h)}
-            </span>
-            {showFuel && fuelPlan && (
-              <>
-                <span className="eyebrow" style={{ fontSize: 8.5 }}>fuel totals</span>
-                <span className="numerals" style={{ fontSize: 11, fontWeight: 600 }}
-                  title={`whole-race consumables (no-crew plan): Maurten gels, Clif Blok packets, Tailwind High Carb scoops (1 per MIX flask; W flasks are plain water, no scoop), salt tabs${panels.drop_bag_card ? " — split across drop bags via ⎙ drop bags 3×5" : ""}`}>
-                  ≈{(fuelPlan.total_carb_g / 1000).toFixed(1)}kg carb · {fuelPlan.total_gels} gels · {fuelPlan.total_bloks} bloks · {fuelPlan.total_hcf_scoops} HCF scoops · {fuelPlan.total_tabs} tabs
-                </span>
-              </>
-            )}
-            <span className="numerals" style={{ fontSize: 10, color: "var(--mist-mute)" }}>
-              ≈ {Math.round((proj.stopped_h / proj.finish_h.avg) * 100)}% of expected race time
-            </span>
-          </div>
-
-          {/* footer meta — labeled lines left, actions right */}
-          <div style={{ padding: "12px 18px", borderTop: "1px solid var(--edge)", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 20, flexWrap: "wrap" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "44px minmax(0, 1fr)", gap: "6px 12px", alignItems: "baseline", flex: "1 1 460px" }}>
-              {fit && (
-                <>
-                  <span className="eyebrow" style={{ fontSize: 8, color: "var(--mist-mute)" }}>model</span>
-                  <span className="eyebrow" style={{ fontSize: 8.5, lineHeight: 1.9 }}>
-                    fit: {fit.basis} (eff. n={fit.effN}) · ±{u.paceFmt(fit.residStd, 1)}{u.paceUnit} band · grade: {proj?.grade_basis ?? "—"}
-                    {paceGrade?.fitted_at && ` (fitted ${relativeAgo(new Date(paceGrade.fitted_at).getTime())}${paceGrade.runs_pending_time ? `, ${paceGrade.runs_pending_time} runs awaiting time streams` : ""})`}
-                    {paceGradeError && <span style={{ color: "var(--ember)" }}> · {paceGradeError}</span>}
-                    {nutritionError && <span style={{ color: "var(--ember)" }}> · {nutritionError}</span>}
-                    {!nutritionError && nutritionSource === "default" && raceConfig && showFuel && (
-                      <span style={{ color: "var(--ember)" }}> · using default fueling constants — races/{raceConfig.slug}/nutrition.json missing</span>
-                    )}
-                    {physiologyError && <span style={{ color: "var(--ember)" }}> · {physiologyError}</span>}
-                    {" "}· tech: {course.aid_stations.filter((s) => (s.tech_pct ?? 0) > 0).map((s) => `${s.name.toLowerCase()} +${s.tech_pct}%`).join(", ") || "none"} · race-cal +{calibration}% all paces · restraint +{restraint}% thru mi {restraintWin?.fullMi.toFixed(0)} (fades by {restraintWin?.endMi.toFixed(0)}, restrained miles age ×{(1 - RESTRAINT_FATIGUE_PAYOFF * restraint / 100).toFixed(2)} on the fatigue clock) · fatigue ×{(1 + fatigue / 100).toFixed(2)}/10{u.distUnit} compounding · stops {aidStopMin}{(columns.crew || columns.drop_bag) && `/${crewStopMin}`}m fresh
-                    {showAltitude && (
-                      <> · altitude {altitude}%: {alt.max_penalty > 0
-                        ? <>up to +{(alt.max_penalty * 100).toFixed(1)}% pace on the high segments, {fmtElapsed(alt.added_h)} added, measured from {alt.home_assumed ? "SEA LEVEL (set your home elevation in settings)" : `${u.elev(alt.home_ft)} ${u.elevUnit} home`}</>
-                        : <>off</>}</>
-                    )}
-                    {showAltitude && (
-                      <> · acclimation {acclimation.days} day{acclimation.days === 1 ? "" : "s"} · {acclimSource}
-                        {acclimation.arrivalDate && <> (arrive {acclimation.arrivalDate})</>}</>
-                    )}
-                  </span>
-                </>
-              )}
-              {/* a crew-base.json with no `base` is normal — the folder has
-                  emergency numbers but no race-week lodging (tt-yib.9) */}
-              {columns.crew && crewBase?.base && (
-                <>
-                  <span className="eyebrow" style={{ fontSize: 8, color: "var(--mist-mute)" }}>base</span>
-                  <span className="eyebrow" style={{ fontSize: 8.5, lineHeight: 1.9, color: "var(--creek)" }}>
-                    ⌂ {crewBase.base.address}
-                    {crewBase.base.drive_to_start_min != null && (
-                      <>
-                        {" · "}
-                        {course.map_track?.length ? (
-                          <a
-                            href={gmapsDirectionsUrl(crewBase.base.address, course.map_track[0][0], course.map_track[0][1])}
-                            target="_blank" rel="noopener noreferrer"
-                            title="google maps directions to the start"
-                            style={{ color: "var(--creek)", textDecoration: "none", borderBottom: "1px dotted var(--creek)", whiteSpace: "nowrap" }}
-                          >
-                            drive to start {fmtDrive(crewBase.base.drive_to_start_min)} ↗
-                          </a>
-                        ) : (
-                          <span style={{ whiteSpace: "nowrap" }}>drive to start {fmtDrive(crewBase.base.drive_to_start_min)}</span>
-                        )}
-                      </>
-                    )}
-                  </span>
-                </>
-              )}
-              <span className="eyebrow" style={{ fontSize: 8, color: "var(--mist-mute)" }}>race</span>
-              <span className="eyebrow" style={{ fontSize: 8.5, lineHeight: 1.9 }}>
-                {hasCutoffs ? <>cutoffs from {cutoffSource} · </> : "no cutoffs on this course · "}
-                start {race.clock(0)} ·{" "}
-                {sun
-                  ? `sunset ${sun.sunset} · sunrise ${sun.sunrise}`
-                  : "sun unknown — run the course build after setting the date"}
-              </span>
-            </div>
-            {/* flexWrap + maxWidth: this cluster is 4-5 print/export buttons
-                with whiteSpace:nowrap labels. flexShrink:0 alone (its old
-                value) kept them on one unbreakable row that overflowed the
-                panel on a phone — up to 428px past the right edge — which
-                also stretched .race-table's shared scroll container, forcing
-                the station rows below to scroll sideways to match. Wrapping
-                here keeps that overflow local to this row. */}
-            <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 10, maxWidth: "100%" }}>
-              {Object.keys(stopOverrides).length > 0 && (
-                <button className="chip" style={{ fontSize: 8 }} onClick={clearStopOverrides}>
-                  reset {Object.keys(stopOverrides).length} custom stop{Object.keys(stopOverrides).length > 1 ? "s" : ""}
-                </button>
-              )}
-              <button
-                className="chip"
-                style={{ borderColor: "var(--lamp)", color: "var(--lamp)", whiteSpace: "nowrap" }}
-                onClick={() => setOpenDoc("card")}
-              >
-                ⎙ runner card 3×5
-              </button>
-              {/* Gated the same as the fuel COLUMN above (showFuel): a tune-up
-                  with no nutrition.json has nothing but DEFAULT_NUTRITION
-                  behind this button, which is exactly the "impersonal
-                  defaults" the column's own comment says must not reach the
-                  athlete (round 4 finding 4 — the print button was the one
-                  place that gate was missing). */}
-              {showFuel && (
-                <button
-                  className="chip"
-                  style={{ borderColor: "var(--lamp)", color: "var(--lamp)", whiteSpace: "nowrap" }}
-                  onClick={() => setOpenDoc("fuel")}
-                >
-                  ⎙ fuel card 3×5
-                </button>
-              )}
-              {panels.drop_bag_card && (
-                <button
-                  className="chip"
-                  style={{ borderColor: "var(--lamp)", color: "var(--lamp)", whiteSpace: "nowrap" }}
-                  onClick={() => setOpenDoc("drops")}
-                >
-                  ⎙ drop bags 3×5
-                </button>
-              )}
-              {panels.crew_sheet && (
-                <button
-                  className="chip"
-                  style={{ borderColor: "var(--lamp)", color: "var(--lamp)", whiteSpace: "nowrap" }}
-                  onClick={() => setOpenDoc("crew")}
-                >
-                  ⎙ crew sheet pdf
-                </button>
-              )}
-              {panels.crew_sheet && <CrewExportButton />}
-            </span>
-          </div>
-        </div>
-      )}
+      <StationTable actualByStation={actualByStation} showFuel={showFuel} onOpenDoc={setOpenDoc} />
 
       {openDoc === "crew" && panels.crew_sheet && proj && (
         <CrewSheet course={course} proj={proj} crewBase={crewBase} onClose={() => setOpenDoc(null)} />

@@ -58,6 +58,8 @@ const VIEWS: ViewCheck[] = [
     name: 'race',
     open: async (page) => {
       await page.getByRole('tab', { name: /^race$/i }).click()
+      // the climbs fold starts closed — open it so its width is measured too
+      await page.getByRole('group', { name: 'Climbs' }).getByRole('button', { name: 'Climbs' }).click()
       await expect(page.getByText(/climb readiness — you vs/i)).toBeVisible()
     },
   },
