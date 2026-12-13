@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useGated } from "./account/useGate";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useRefresh, REFRESH_STEPS,
@@ -1324,7 +1325,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   /** the settings page is on screen: no view tab is selected, the chip is */
   onSettings: boolean;
 }) {
-  const { syncing, lastSync, refresh, currentStep, lastLog, status } = useRefresh();
+  const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote } = useRefresh();
   const { fetchedAt, currentWeek } = useStrava();
   const { race, viewing, totalWeeks } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
@@ -1496,10 +1497,10 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
           {!syncing && failedSteps.length > 0 && (
             <span
               className="eyebrow"
-              title={`sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
+              title={allowanceNote ?? `sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
               style={{ color: "var(--ember)", whiteSpace: "nowrap" }}
             >
-              · {failedSteps.join(", ")} failed
+              · {failedSteps.join(", ")} failed{allowanceNote && " · AI allowance used up"}
             </span>
           )}
           {syncing && (
@@ -2919,6 +2920,7 @@ const logRowShell = (i: number) => ({
 });
 
 function LogTable() {
+  const gated = useGated() === true;
   const [limit, setLimit] = useState(12);
   // "other" lists non-run activities (cross-train.json) — coach context only,
   // never part of vitals/trajectory/pacing, which stay runs-only
@@ -2967,7 +2969,11 @@ function LogTable() {
         )}
         {runsTab && error && (
           <div style={{ padding: "28px 0", textAlign: "center" }}>
-            <span className="eyebrow" style={{ color: "var(--ember)" }}>couldn't load strava.json — run `node scripts/sync-strava.mjs`</span>
+            <span className="eyebrow" style={{ color: "var(--ember)" }}>
+              {gated
+                ? "couldn't load your runs — check Settings → Connections, then resync from the top bar"
+                : "couldn't load strava.json — run `node scripts/sync-strava.mjs`"}
+            </span>
           </div>
         )}
         {!runsTab && !crossLoading && crossError && (
@@ -3130,6 +3136,7 @@ function loadStoredChat(): ChatMessage[] {
 
 function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
   const { data: agent, missing: agentMissing } = useAgentReadout();
+  const { allowanceNote } = useRefresh();
   const { system } = useUnits();
   const facts = useFacts();
   // What the athlete has on screen, for the race_state each chat turn carries
@@ -3302,6 +3309,11 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
         {/* scrollable body: flags + readout + chat thread */}
         <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
           <ViewingNotice />
+          {allowanceNote && (
+            <p role="status" style={{ margin: 0, padding: "10px 18px", fontSize: 12, lineHeight: 1.55, color: "var(--ember)", borderBottom: "1px solid var(--edge)" }}>
+              No new readout: {allowanceNote}
+            </p>
+          )}
           <FlagsRow flags={facts.flags} />
           <ReadoutBlock agent={agent} missing={agentMissing} open={readoutOpen} setOpen={setReadoutOpen} facts={facts} />
 
@@ -3427,13 +3439,16 @@ function ReadoutBlock({ agent, missing, open, setOpen, facts }: {
   open: boolean; setOpen: (b: boolean) => void;
   facts: CoachFacts;
 }) {
+  const gated = useGated() === true;
   if (!agent) {
     return (
       <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--edge)" }}>
         <span className="eyebrow" style={{ fontSize: 8.5 }}>readout · awaiting</span>
         <p style={{ fontSize: 12, color: "var(--mist-mute)", marginTop: 6, lineHeight: 1.5 }}>
           {missing
-            ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
+            ? gated
+              ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> in the top bar.</>
+              : <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
             : "loading…"}
         </p>
       </div>

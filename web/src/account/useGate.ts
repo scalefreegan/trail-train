@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+import type { Connections, Me } from "./gateContract";
+
+/* Whether this backend runs behind the accounts gate (GET /api/settings'
+   `gated`), and what the gate says about the person and their connections. */
+
+async function getJson<T>(url: string): Promise<T> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return (await r.json()) as T;
+}
+
+/** Fixed for the life of the backend, so asked once; a failure is not kept. */
+let gatedAsked: Promise<boolean> | null = null;
+let gatedKnown: boolean | null = null;
+
+function askGated(): Promise<boolean> {
+  gatedAsked ??= getJson<{ gated?: unknown }>("/api/settings").then(
+    (d) => (gatedKnown = d.gated === true),
+    () => { gatedAsked = null; return false; },
+  );
+  return gatedAsked;
+}
+
+/** null until the backend has answered: show neither set of instructions. */
+export function useGated(): boolean | null {
+  const [gated, setGated] = useState(gatedKnown);
+  useEffect(() => {
+    let cancelled = false;
+    void askGated().then((g) => { if (!cancelled) setGated(g); });
+    return () => { cancelled = true; };
+  }, []);
+  return gated;
+}
+
+/** One request shared by every card that mounts together. */
+let connectionsInFlight: Promise<Connections> | null = null;
+
+function askConnections(): Promise<Connections> {
+  connectionsInFlight ??= getJson<Connections>("/__gate/connections")
+    .finally(() => { connectionsInFlight = null; });
+  return connectionsInFlight;
+}
+
+export type ConnectionsAnswer = { data: Connections | null; failed: boolean };
+
+export function useConnections(enabled: boolean): ConnectionsAnswer {
+  const [answer, setAnswer] = useState<ConnectionsAnswer>({ data: null, failed: false });
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    askConnections().then(
+      (data) => { if (!cancelled) setAnswer({ data, failed: false }); },
+      () => { if (!cancelled) setAnswer({ data: null, failed: true }); },
+    );
+    return () => { cancelled = true; };
+  }, [enabled]);
+  return answer;
+}
+
+export function useMe(enabled: boolean): Me | null {
+  const [me, setMe] = useState<Me | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    getJson<Me>("/__gate/me").then(
+      (d) => { if (!cancelled) setMe(d); },
+      // the section still offers sign out, which needs no answer from here
+      () => {},
+    );
+    return () => { cancelled = true; };
+  }, [enabled]);
+  return me;
+}

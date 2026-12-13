@@ -17,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { usePersistentState, useRefresh, type CoachContext, type TemporaryContextItem } from "../data";
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS, PHYSIOLOGY_KEYS, type PhysiologyKey } from "../contracts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
+import { AccountSection } from "../account/AccountSection";
 import { SETTINGS_TABS, SETTINGS_TAB_LABEL, type SettingsRoute, type SettingsTab } from "./route";
 
 type Goals = {
@@ -100,7 +101,7 @@ type SettingsPayload = {
   today: string;
   /** true when the backend runs behind the accounts gate (TRAIL_GATED=1,
       docs/PRD-accounts.md) — the connections UI then offers in-browser
-      connect flows instead of terminal commands. Not read yet. */
+      connect flows instead of terminal commands, and the account section. */
   gated: boolean;
 };
 
@@ -313,6 +314,11 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const { reload: reloadSnapshots } = useRefresh();
   const tab = route.tab;
   const [form, setForm] = useState<FormState | null>(null);
+  // behind the accounts gate, from the same payload as everything else here
+  const [gated, setGated] = useState(false);
+  // set by sign out once the athlete has agreed to lose their edits, so the
+  // browser does not ask a second time on the way to the sign-in page
+  const signingOutRef = useRef(false);
   const [today, setToday] = useState(() => new Date().toLocaleDateString("en-CA"));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -371,7 +377,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   useEffect(() => () => { guardRef.current = null; }, [guardRef]);
   useEffect(() => {
     if (!hasUnsaved && !saving) return;
-    const onUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    const onUnload = (e: BeforeUnloadEvent) => { if (!signingOutRef.current) e.preventDefault(); };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [hasUnsaved, saving]);
@@ -382,6 +388,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const apply = useCallback((d: SettingsPayload) => {
       const p = d.preferences ?? {};
       setToday(d.today);
+      setGated(d.gated === true);
       const loadedCalendarIds = normalizeCalendarIds(
         d.calendar?.calendar_ids ?? ["primary"], d.calendar?.available ?? null);
       setCalendarError(d.calendar_error ?? null);
@@ -452,6 +459,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   }, [apply]);
 
   const patch = useCallback((where: SettingsTab, p: Partial<FormState>) => {
+    signingOutRef.current = false;
     setDirtyTabs((s) => (s.has(where) ? s : new Set(s).add(where)));
     setSavedNote(null);
     setSaveError(null);
@@ -1114,6 +1122,13 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
           )}
         </div>
       </div>
+
+      {gated && (
+        <AccountSection confirmLeave={() => {
+          signingOutRef.current = guardRef.current?.() ?? true;
+          return signingOutRef.current;
+        }} />
+      )}
 
       {/* always mounted, so what a save says is announced */}
       <span role="status" className="visually-hidden">{barText}</span>

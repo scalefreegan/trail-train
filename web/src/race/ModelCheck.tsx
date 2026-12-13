@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useGated } from "../account/useGate";
 import { useStrava, useMeasuredWidth, useUnits } from "../data";
 import { SectionTag } from "../atoms";
 import { useRacePlan } from "./useRacePlan";
@@ -189,6 +190,7 @@ function Band3({ best, avg, worst, goal, actual = null }: {
 }
 
 export function ModelCheck() {
+  const gated = useGated() === true;
   const u = useUnits();
   const { course, proj, fit, paceGrade, settings, panels, raceConfig, physiology, acclimation } = useRacePlan();
   const alt = proj?.altitude ?? null;
@@ -422,8 +424,11 @@ export function ModelCheck() {
             </div>
             <p style={{ fontSize: 11.5, color: "var(--mist-dim)", lineHeight: 1.6, margin: "6px 0 0", maxWidth: "72ch" }}>
               {/* The label is written in calibration.ts so the same sentence
-                  is available to anything else that reports this. */}
-              {cal.altitude.label}
+                  is available to anything else that reports this. Its one state
+                  that names a command is reworded behind the accounts gate. */}
+              {gated && cal.altitude.status === "no-elevations"
+                ? "uncalibrated — no per-activity elevations yet. Resync from the top bar; if none arrive, check Strava in Settings → Connections."
+                : cal.altitude.label}
               {cal.altitude.status === "calibrated" && (
                 <>
                   {" "}The baseline is a pacing fit over your runs <em>below</em> that line only, so each high run is
