@@ -14,12 +14,19 @@ const FONTS = 'https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz
  * The sign-in page's policy. Google's own list for the Sign In With Google
  * button (developers.google.com/identity/gsi/web/guides/get-google-api-clientid,
  * "Content Security Policy"), the app's two web fonts, and 'self' for the
- * gate's script, stylesheet and the POST back. Nothing inline anywhere.
+ * gate's script, stylesheet and the POST back.
+ *
+ * One addition Google's list leaves out: style-src 'unsafe-inline'. The gsi
+ * client sets inline styles on the elements it inserts, and without this a
+ * real browser logs four CSP violations and lays the button out wrong
+ * (checked in Chromium, 2026-12-13). Hashes would pin whatever Google ships
+ * this month. Inline STYLE cannot run code; script-src stays strict, with
+ * nothing inline.
  */
 export const LOGIN_CSP = [
   "default-src 'none'",
   "script-src 'self' https://accounts.google.com/gsi/client",
-  "style-src 'self' https://accounts.google.com/gsi/style https://fonts.googleapis.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style https://fonts.googleapis.com",
   'font-src https://fonts.gstatic.com',
   'frame-src https://accounts.google.com/gsi/',
   "connect-src 'self' https://accounts.google.com/gsi/",

@@ -26,9 +26,10 @@ test('the login page: CSP for Google\'s button only, a fresh httpOnly nonce, the
   assert.match(csp, /script-src 'self' https:\/\/accounts\.google\.com\/gsi\/client(;|$)/)
   assert.match(csp, /frame-src https:\/\/accounts\.google\.com\/gsi\//)
   assert.match(csp, /connect-src 'self' https:\/\/accounts\.google\.com\/gsi\//)
-  assert.match(csp, /style-src 'self' https:\/\/accounts\.google\.com\/gsi\/style/)
+  assert.match(csp, /style-src [^;]*https:\/\/accounts\.google\.com\/gsi\/style/)
   assert.match(csp, /default-src 'none'/)
-  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/)
+  const scriptSrc = csp.split(';').find((d) => d.trim().startsWith('script-src'))
+  assert.doesNotMatch(scriptSrc, /unsafe-inline|unsafe-eval/, 'inline style is allowed for Google\'s button; inline script never')
   assert.equal(page.headers['cross-origin-opener-policy'], 'same-origin-allow-popups')
   assert.doesNotMatch(page.text, /<script>|<style>|style="/, 'nothing inline for the CSP to have to allow')
 
