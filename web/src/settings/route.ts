@@ -39,7 +39,9 @@ const isConnection = (s: string | undefined): s is ConnectionKey =>
 /** null when the hash is not a settings page; an unknown tab reads as the first. */
 export function parseSettingsHash(hash: string): SettingsRoute | null {
   if (hash !== PREFIX && !hash.startsWith(`${PREFIX}/`)) return null;
-  const [tab, focus] = hash.slice(PREFIX.length + 1).split("/");
+  // a finished connect lands with ?connected=… on the hash (ConnectionsPanel
+  // reads it and takes it off)
+  const [tab, focus] = hash.slice(PREFIX.length + 1).split("?")[0].split("/");
   return {
     tab: isTab(tab) ? tab : "athlete",
     focus: isTab(tab) && tab === "connections" && isConnection(focus) ? focus : null,
