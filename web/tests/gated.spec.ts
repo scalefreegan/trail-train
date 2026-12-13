@@ -32,7 +32,11 @@ type Gate = { linked?: Record<string, boolean>; unavailable?: string[]; owner?: 
 /** Stand in for gate/app.mjs: its JSON endpoints, and a stub sign-in page. */
 async function mockGate(page: Page, { linked = {}, unavailable = [], owner = false, calls }: Gate) {
   // what the dev server writes into the page when gated
-  await page.addInitScript(() => { window.__TRAIL_GATED__ = true })
+  await page.addInitScript(() => {
+    window.__TRAIL_GATED__ = true
+    // this browser is already theirs, so nothing the harness stored is wiped
+    if (localStorage.getItem('trail-train.person') == null) localStorage.setItem('trail-train.person', 'ui-runner@example.com')
+  })
   await page.route('**/__gate/**', async (route) => {
     const url = new URL(route.request().url())
     calls.push(`${route.request().method()} ${url.pathname}${url.search}`)

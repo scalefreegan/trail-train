@@ -69,3 +69,74 @@ test('a settings endpoint that fails does not make the app ungated', async ({ pa
   await expect(page.getByRole('region', { name: 'account' }).getByRole('button', { name: 'Sign out' })).toBeVisible()
   expect(await seen(page)).toEqual([])
 })
+
+/** The gate says who is signed in; the browser already holds `stored`. */
+async function signedInAs(page: Page, email: string, stored: Record<string, string>, owner = false) {
+  await behindTheGate(page)
+  await page.route('**/__gate/me', (route) => route.fulfill({ json: { email, owner, dailyAgentRuns: 10 } }))
+  await page.route('**/__gate/logout', (route) => route.fulfill({ json: { ok: true } }))
+  await page.route('**/__gate/login', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>fixui sign in</h1>' }))
+  // once only: a later load must see what the app left behind
+  await page.addInitScript((entries) => {
+    if (sessionStorage.getItem('fixui-seeded') || location.pathname !== '/') return
+    for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v)
+    sessionStorage.setItem('fixui-seeded', '1')
+  }, stored)
+}
+
+const chat = JSON.stringify([{ role: 'user', content: 'fixui private question about my knee' }])
+const keys = (page: Page) => page.evaluate(() => Object.keys(localStorage))
+
+async function openCoach(page: Page) {
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  await expect(page.locator('#coach-input')).toBeVisible()
+}
+
+test('someone else\'s stored data is wiped before it can be shown', async ({ page }) => {
+  await signedInAs(page, 'fixui-b@example.com', {
+    'trail-train.person': 'fixui-a@example.com', 'coach-chat': chat, 'bc.newRaceDraft': '{"notes":"fixui"}',
+  })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText('fixui private question')).toHaveCount(0)
+  expect(await keys(page)).not.toContain('bc.newRaceDraft')
+  expect(await page.evaluate(() => localStorage.getItem('trail-train.person'))).toBe('fixui-b@example.com')
+})
+
+test('a person with nobody on record wipes too, unless they are the owner', async ({ page }) => {
+  await signedInAs(page, 'fixui-b@example.com', { 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText('fixui private question')).toHaveCount(0)
+})
+
+test('the same person keeps their own', async ({ page }) => {
+  await signedInAs(page, 'fixui-a@example.com', { 'trail-train.person': 'fixui-a@example.com', 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText('fixui private question')).toBeVisible()
+})
+
+test('signing out leaves nothing of theirs in the browser', async ({ page }) => {
+  await signedInAs(page, 'fixui-a@example.com', { 'trail-train.person': 'fixui-a@example.com', 'coach-chat': chat, units: 'imperial' })
+  await page.goto(`${base}/#/settings/athlete`)
+  const account = page.getByRole('region', { name: 'account' })
+  await expect(account).toContainText('fixui-a@example.com')
+  await account.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page).toHaveURL(`${base}/__gate/login`)
+  const left = await keys(page)
+  expect(left).toContain('trail-train.person')
+  expect(left).not.toContain('coach-chat')
+  expect(left).not.toContain('units')
+})
+
+test('a tab left open reloads when someone else signs in from another', async ({ page }) => {
+  await signedInAs(page, 'fixui-a@example.com', { 'trail-train.person': 'fixui-a@example.com' })
+  await page.goto(`${base}/`)
+  await expect(page.getByRole('tablist', { name: 'view' })).toBeVisible()
+  const other = await page.context().newPage()
+  await other.goto(`${base}/favicon.svg`)
+  const reloaded = page.waitForEvent('load')
+  await other.evaluate(() => localStorage.setItem('trail-train.person', 'fixui-b@example.com'))
+  await reloaded
+})
