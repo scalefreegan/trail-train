@@ -14,7 +14,12 @@ import { CHECKOUT, FRIEND, OWNER, tmpDir } from './testkit.mjs'
 
 const FETCH = { 'sec-fetch-mode': 'cors', accept: 'application/json' }
 
-test('the shell is built from the checkout into the gate home, one self-contained file', { timeout: 180_000 }, async (t) => {
+// The real build needs the checkout's web deps, which `npm ci` in gate/ alone
+// does not install: skipped (and said why) rather than failed without them.
+const VITE = path.join(CHECKOUT, 'web', 'node_modules', 'vite', 'bin', 'vite.js')
+const NO_WEB_DEPS = !fs.existsSync(VITE) && `needs web deps (${VITE} is missing) — run \`npm ci\` in web/`
+
+test('the shell is built from the checkout into the gate home, one self-contained file', { timeout: 180_000, skip: NO_WEB_DEPS }, async (t) => {
   const home = await tmpDir(t)
   const checkoutShell = path.join(CHECKOUT, 'web', 'dist-crew', 'crew.html')
   const before = fs.statSync(checkoutShell, { throwIfNoEntry: false })?.mtimeMs ?? null

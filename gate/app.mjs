@@ -209,7 +209,11 @@ export function createGate({
       } else if (!sameSpec(running.spec, fresh)) {
         log(`[gate] gate.json changed the settings of backend "${key}" — restarting it with them`)
         await stopBackend(key)
-        if (!supervisor.get(key)) supervisor.ensure(fresh)
+        // Asked again after the stop: a later edit may have landed while it
+        // ran (the person taken off the list), and its reconcile is queued
+        // behind this one — it must not find their backend started again.
+        const now = specFor(key, config.get())
+        if (now && !supervisor.get(key)) supervisor.ensure(now)
       }
     }
   }
