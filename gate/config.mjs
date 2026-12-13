@@ -1,0 +1,214 @@
+// gate.json: who may sign in, from where, and with how many paid AI runs a
+// day. Edited by hand (docs/PRD-accounts.md, "Gate data home"), so the shape
+// is checked strictly and every complaint names the field and what it should
+// look like — a typo here is the owner locking themself out, or letting
+// somebody in.
+//
+// The file is re-read whenever its mtime changes (checked at most every
+// RELOAD_EVERY_MS), so removing a person from `users` locks them out on their
+// very next request without a restart. A reload that fails validation keeps
+// the last good config and logs why: the gate refusing every request because
+// of a stray comma would be worse, and the owner sees the error in the
+// gate's own output.
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+/** Where the gate keeps its data. TRAIL_GATE_HOME, else ~/.trail-train. */
+export function gateHome(env = process.env) {
+  const raw = (env.TRAIL_GATE_HOME ?? '').trim()
+  if (raw) {
+    if (!path.isAbsolute(raw)) throw new Error(`TRAIL_GATE_HOME="${raw}" must be an absolute path`)
+    return path.resolve(raw)
+  }
+  return path.join(os.homedir(), '.trail-train')
+}
+
+export const DEFAULTS = Object.freeze({
+  port: 38100,
+  ownerPort: 38110,
+  defaultDailyAgentRuns: 10,
+})
+
+/** What the error message shows when gate.json is missing entirely. */
+export const EXAMPLE = {
+  googleClientId: '….apps.googleusercontent.com',
+  owner: 'you@gmail.com',
+  origins: ['http://localhost:38100'],
+  defaultDailyAgentRuns: 10,
+  users: [{ email: 'friend@gmail.com', dailyAgentRuns: 10 }],
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// Google's web client ids all end like this; anything else is a pasted
+// secret, a project id or a project number, and sign-in would fail later
+// with a much less helpful "audience mismatch".
+const CLIENT_ID = /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/
+
+/** Emails are compared case-folded: Google's are case-insensitive, and an
+ *  owner typing "Friend@Gmail.com" into the allowlist means the same person. */
+export const normEmail = (s) => String(s).trim().toLowerCase()
+
+const isCount = (n) => Number.isInteger(n) && n >= 0
+const isPort = (n) => Number.isInteger(n) && n > 0 && n < 65536
+
+/**
+ * Validate and normalize a parsed gate.json. Throws one Error listing every
+ * problem found (not just the first), so a hand edit takes one round trip.
+ * @returns {{googleClientId: string, owner: string, origins: string[],
+ *   defaultDailyAgentRuns: number, users: {email: string, dailyAgentRuns: number|null}[],
+ *   port: number, ownerPort: number}}
+ */
+export function validateConfig(raw) {
+  const problems = []
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('gate.json must be a JSON object')
+  }
+  const known = new Set(['googleClientId', 'owner', 'origins', 'defaultDailyAgentRuns', 'users', 'port', 'ownerPort'])
+  for (const k of Object.keys(raw)) {
+    if (!known.has(k)) problems.push(`unknown field "${k}" (known: ${[...known].join(', ')})`)
+  }
+
+  const googleClientId = typeof raw.googleClientId === 'string' ? raw.googleClientId.trim() : ''
+  if (!CLIENT_ID.test(googleClientId)) {
+    problems.push('"googleClientId" must be the Web client id from Google Cloud, ending in .apps.googleusercontent.com')
+  }
+
+  const owner = typeof raw.owner === 'string' ? normEmail(raw.owner) : ''
+  if (!EMAIL.test(owner)) problems.push('"owner" must be the owner\'s Google email address')
+
+  const origins = []
+  if (!Array.isArray(raw.origins) || raw.origins.length === 0) {
+    problems.push('"origins" must be a non-empty list of the URLs people open the app at, e.g. ["http://localhost:38100"]')
+  } else {
+    for (const o of raw.origins) {
+      let u
+      try { u = new URL(String(o)) } catch { u = null }
+      if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) {
+        problems.push(`origin "${o}" is not an http(s) origin like https://my-mac.my-tailnet.ts.net`)
+        continue
+      }
+      // A path or trailing slash in the file must not make two spellings of
+      // one origin disagree with the browser's bare scheme://host[:port].
+      if (!origins.includes(u.origin)) origins.push(u.origin)
+    }
+  }
+
+  const defaultDailyAgentRuns = raw.defaultDailyAgentRuns ?? DEFAULTS.defaultDailyAgentRuns
+  if (!isCount(defaultDailyAgentRuns)) problems.push('"defaultDailyAgentRuns" must be a whole number ≥ 0')
+
+  const users = []
+  if (raw.users !== undefined && !Array.isArray(raw.users)) {
+    problems.push('"users" must be a list of { "email": …, "dailyAgentRuns": … }')
+  } else {
+    const seen = new Set()
+    for (const [i, u] of (raw.users ?? []).entries()) {
+      if (!u || typeof u !== 'object' || typeof u.email !== 'string' || !EMAIL.test(normEmail(u.email))) {
+        problems.push(`users[${i}] needs an "email"`)
+        continue
+      }
+      const email = normEmail(u.email)
+      if (seen.has(email)) problems.push(`users[${i}]: ${email} is listed twice`)
+      seen.add(email)
+      const extra = Object.keys(u).filter((k) => k !== 'email' && k !== 'dailyAgentRuns')
+      if (extra.length) problems.push(`users[${i}]: unknown field(s) ${extra.join(', ')}`)
+      if (u.dailyAgentRuns !== undefined && !isCount(u.dailyAgentRuns)) {
+        problems.push(`users[${i}].dailyAgentRuns must be a whole number ≥ 0`)
+      }
+      users.push({ email, dailyAgentRuns: u.dailyAgentRuns ?? null })
+    }
+  }
+
+  const port = raw.port ?? DEFAULTS.port
+  if (!isPort(port)) problems.push('"port" must be a TCP port number')
+  const ownerPort = raw.ownerPort ?? DEFAULTS.ownerPort
+  if (!isPort(ownerPort)) problems.push('"ownerPort" must be a TCP port number')
+  if (isPort(port) && port === ownerPort) problems.push('"port" and "ownerPort" must differ')
+
+  if (problems.length) throw new Error(`gate.json has ${problems.length} problem(s):\n  - ${problems.join('\n  - ')}`)
+  return { googleClientId, owner, origins, defaultDailyAgentRuns, users, port, ownerPort }
+}
+
+/**
+ * What a verified email may do here, or null when it is not on the list.
+ * `dailyAgentRuns` is null for the owner — uncapped, as the PRD decides.
+ */
+export function accessFor(config, email) {
+  const e = normEmail(email ?? '')
+  if (!e) return null
+  if (e === config.owner) return { email: e, owner: true, dailyAgentRuns: null }
+  const listed = config.users.find((u) => u.email === e)
+  if (!listed) return null
+  return { email: e, owner: false, dailyAgentRuns: listed.dailyAgentRuns ?? config.defaultDailyAgentRuns }
+}
+
+/** The configured origin a request's Host header belongs to, or null. Hosts
+ *  are matched exactly (host[:port] as the origin spells it), which is the
+ *  DNS-rebinding defense: a page on evil.example that resolves to 127.0.0.1
+ *  still sends `Host: evil.example`. */
+export function originForHost(config, host) {
+  if (typeof host !== 'string' || !host) return null
+  const h = host.trim().toLowerCase()
+  return config.origins.find((o) => new URL(o).host === h) ?? null
+}
+
+const RELOAD_EVERY_MS = 500
+
+/**
+ * A gate.json that follows edits. `get()` is synchronous and cheap — a stat
+ * at most every half second — because it runs on every request.
+ * @param {string} file absolute path to gate.json
+ * @param {{log?: (msg: string) => void, clock?: () => number}} [opts]
+ */
+export function watchConfig(file, { log = (m) => console.error(m), clock = Date.now } = {}) {
+  let current = readConfigFile(file) // throws: no config, no gate
+  let mtimeMs = fs.statSync(file).mtimeMs
+  let checkedAt = clock()
+  let lastBadMtime = null
+
+  return {
+    file,
+    get() {
+      const now = clock()
+      if (now - checkedAt < RELOAD_EVERY_MS) return current
+      checkedAt = now
+      let st
+      try { st = fs.statSync(file) } catch (e) {
+        if (lastBadMtime !== 'missing') log(`[gate] ${file} is gone (${e.code}); keeping the last good config`)
+        lastBadMtime = 'missing'
+        return current
+      }
+      if (st.mtimeMs === mtimeMs) return current
+      try {
+        current = readConfigFile(file)
+        mtimeMs = st.mtimeMs
+        lastBadMtime = null
+        log(`[gate] reloaded ${file}`)
+      } catch (e) {
+        // Logged once per bad edit, not once per request.
+        if (lastBadMtime !== st.mtimeMs) log(`[gate] ${e.message}\n[gate] keeping the last good config until the file is fixed`)
+        lastBadMtime = st.mtimeMs
+      }
+      return current
+    },
+  }
+}
+
+/** Read and validate one gate.json, with a message that says what to write
+ *  when the file is not there at all. */
+export function readConfigFile(file) {
+  let text
+  try { text = fs.readFileSync(file, 'utf8') } catch (e) {
+    if (e.code === 'ENOENT') {
+      throw new Error(
+        `no gate config at ${file}.\nCreate it (mode 600 is plenty) with your Google web client id, your own email as "owner",\n` +
+        `the origins people open the app at, and the friends you invite:\n\n${JSON.stringify(EXAMPLE, null, 2)}\n`,
+      )
+    }
+    throw e
+  }
+  let raw
+  try { raw = JSON.parse(text) } catch (e) { throw new Error(`gate.json is not valid JSON: ${e.message}`) }
+  return validateConfig(raw)
+}
