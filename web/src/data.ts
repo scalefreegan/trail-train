@@ -26,6 +26,9 @@ export type RefreshCtx = {
   status: Partial<Record<RefreshStep, StepStatus>>;
   currentStep: RefreshStep | null;
   lastLog: string;
+  /** set when the last resync's coach step was refused by the daily AI
+      allowance (only a gated backend has one) */
+  allowanceNote: string | null;
   refresh: () => void;
   /**
    * The same pulse `refresh` ends on — bump the key so every snapshot hook
@@ -39,7 +42,7 @@ export type RefreshCtx = {
 };
 export const RefreshContext = createContext<RefreshCtx>({
   key: 0, syncing: false, lastSync: 0,
-  status: {}, currentStep: null, lastLog: "",
+  status: {}, currentStep: null, lastLog: "", allowanceNote: null,
   refresh: () => {}, reload: () => {},
 });
 export const useRefresh = () => useContext(RefreshContext);

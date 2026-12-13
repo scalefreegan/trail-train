@@ -12,6 +12,7 @@ import {
   PersistentStateContext, type PersistentState,
   useBlockConfig,
 } from "./data";
+import { ALLOWANCE_USED_UP } from "./account/gateContract";
 import { cacheGet, cachePutBounded } from "./race/offlineCache";
 
 /* ------------------------------------------------------------------ */
@@ -34,6 +35,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<Partial<Record<RefreshStep, StepStatus>>>({});
   const [currentStep, setCurrentStep] = useState<RefreshStep | null>(null);
   const [lastLog, setLastLog] = useState("");
+  const [allowanceNote, setAllowanceNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (syncing) return;
@@ -41,6 +43,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     setStatus({ strava: "pending", streams: "pending", oura: "pending", gcal: "pending", coach: "pending" });
     setCurrentStep(null);
     setLastLog("");
+    setAllowanceNote(null);
 
     try {
       const res = await fetch("/api/refresh", {
@@ -77,6 +80,9 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (evt === "log") {
           setLastLog(payload.line ?? "");
+          // the coach script's own error line; it would otherwise be gone
+          // with the sync's progress text
+          if (payload.line?.includes(ALLOWANCE_USED_UP)) setAllowanceNote(ALLOWANCE_USED_UP);
         } else if (evt === "done") {
           if (payload.ok) setLastSync(Date.now());
           setCurrentStep(null);
@@ -110,8 +116,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const reload = useCallback(() => setKey((k) => k + 1), []);
 
   const value = useMemo<RefreshCtx>(() => ({
-    key, syncing, lastSync, status, currentStep, lastLog, refresh, reload,
-  }), [key, syncing, lastSync, status, currentStep, lastLog, refresh, reload]);
+    key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refresh, reload,
+  }), [key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refresh, reload]);
 
   return <RefreshContext.Provider value={value}>{children}</RefreshContext.Provider>;
 }

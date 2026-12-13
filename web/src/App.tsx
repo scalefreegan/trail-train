@@ -1324,7 +1324,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   /** the settings page is on screen: no view tab is selected, the chip is */
   onSettings: boolean;
 }) {
-  const { syncing, lastSync, refresh, currentStep, lastLog, status } = useRefresh();
+  const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote } = useRefresh();
   const { fetchedAt, currentWeek } = useStrava();
   const { race, viewing, totalWeeks } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
@@ -1496,10 +1496,10 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
           {!syncing && failedSteps.length > 0 && (
             <span
               className="eyebrow"
-              title={`sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
+              title={allowanceNote ?? `sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
               style={{ color: "var(--ember)", whiteSpace: "nowrap" }}
             >
-              · {failedSteps.join(", ")} failed
+              · {failedSteps.join(", ")} failed{allowanceNote && " · AI allowance used up"}
             </span>
           )}
           {syncing && (
@@ -3130,6 +3130,7 @@ function loadStoredChat(): ChatMessage[] {
 
 function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
   const { data: agent, missing: agentMissing } = useAgentReadout();
+  const { allowanceNote } = useRefresh();
   const { system } = useUnits();
   const facts = useFacts();
   // What the athlete has on screen, for the race_state each chat turn carries
@@ -3302,6 +3303,11 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
         {/* scrollable body: flags + readout + chat thread */}
         <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
           <ViewingNotice />
+          {allowanceNote && (
+            <p role="status" style={{ margin: 0, padding: "10px 18px", fontSize: 12, lineHeight: 1.55, color: "var(--ember)", borderBottom: "1px solid var(--edge)" }}>
+              No new readout: {allowanceNote}
+            </p>
+          )}
           <FlagsRow flags={facts.flags} />
           <ReadoutBlock agent={agent} missing={agentMissing} open={readoutOpen} setOpen={setReadoutOpen} facts={facts} />
 
