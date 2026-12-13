@@ -98,6 +98,7 @@ async function main() {
     ...(await raceMapping(src)),
   ];
   if (INCLUDE_OAUTH) {
+    // os.homedir(), not lib.mjs secretsHome(), on purpose: an owner-only tool that restores the owner's own machine-level tokens.
     mapping.push(
       { from: "oauth/strava-mcp.config.json", to: path.join(os.homedir(), ".config/strava-mcp/config.json") },
       { from: "oauth/oura.config.json",       to: path.join(os.homedir(), ".config/oura/config.json") },

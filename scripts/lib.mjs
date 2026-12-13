@@ -1,6 +1,7 @@
 // Shared helpers for the trail-train scripts.
 
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -100,3 +101,35 @@ export function projectRoot() {
 }
 let warnedRelativeRoot = false;
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * The home directory the third-party token stores live under —
+ * `<it>/.config/strava-mcp/config.json`, `<it>/.config/oura/config.json` and
+ * `<it>/.config/google/{config,tokens}.json` (scripts/strava-auth.mjs,
+ * scripts/sync-oura.mjs, scripts/google-keys.mjs).
+ *
+ * Normally os.homedir(): the machine-level stores strava-mcp and the
+ * `npm run auth:*` commands have always used. `TRAIL_SECRETS_HOME` overrides
+ * it with an absolute path, which is how the accounts gate
+ * (docs/PRD-accounts.md) gives each person's backend their own tokens beside
+ * their own TRAIL_PROJECT_ROOT instead of the owner's.
+ *
+ * Same rules as projectRoot(), for the same reasons: read on every call (the
+ * dev server imports the scripts lazily and keeps them cached), and a
+ * relative or empty value is ignored with one warning. The owner-only backup
+ * and restore scripts deliberately stay on os.homedir() — they copy the
+ * owner's own stores, whoever's backend is running.
+ * @returns {string} absolute path standing in for the home directory
+ */
+export function secretsHome() {
+  const raw = (process.env.TRAIL_SECRETS_HOME ?? "").trim();
+  if (raw) {
+    if (path.isAbsolute(raw)) return path.resolve(raw);
+    if (!warnedRelativeSecrets) {
+      warnedRelativeSecrets = true;
+      console.warn(`[trail] ignoring TRAIL_SECRETS_HOME="${raw}" — it must be an absolute path`);
+    }
+  }
+  return os.homedir();
+}
+let warnedRelativeSecrets = false;
