@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useGated } from "../account/useGate";
 import { useUnits, relativeAgo } from "../data";
 import { useCrewBase } from "./useRaceData";
 import { useRacePlan } from "./useRacePlan";
@@ -58,6 +59,7 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
   showFuel: boolean;
   onOpenDoc: (doc: PlanDoc) => void;
 }) {
+  const gated = useGated() === true;
   const u = useUnits();
   const { crewBase } = useCrewBase();
   const { course, fit, proj, fuelPlan, settings, set, paceGrade, paceGradeError, nutritionError, nutritionSource,
@@ -101,7 +103,10 @@ export function StationTable({ actualByStation, showFuel, onOpenDoc }: {
   const problems = [
     paceGradeError, nutritionError, physiologyError,
     !nutritionError && nutritionSource === "default" && showFuel
-      ? `using default fueling constants — races/${raceConfig.slug}/nutrition.json missing` : null,
+      ? gated
+        ? "using default fueling constants — this race has no fuel plan of its own yet"
+        : `using default fueling constants — races/${raceConfig.slug}/nutrition.json missing`
+      : null,
   ].filter((p): p is string => !!p);
 
   return (

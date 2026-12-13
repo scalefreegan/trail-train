@@ -10,6 +10,10 @@ import { makeProjectRoot, startServer } from './launch.mjs'
  * resync or chat request reaches the server.
  */
 
+declare global {
+  interface Window { __TRAIL_GATED__?: boolean }
+}
+
 let base = ''
 let root = ''
 let stop: () => Promise<void> = async () => {}
@@ -27,15 +31,21 @@ test.afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
-type Gate = { linked?: Record<string, boolean>; unavailable?: string[]; calls: string[] }
+type Gate = { linked?: Record<string, boolean>; unavailable?: string[]; owner?: boolean; calls: string[] }
 
 /** Stand in for gate/app.mjs: its JSON endpoints, and a stub sign-in page. */
-async function mockGate(page: Page, { linked = {}, unavailable = [], calls }: Gate) {
+async function mockGate(page: Page, { linked = {}, unavailable = [], owner = false, calls }: Gate) {
+  // what the dev server writes into the page when gated
+  await page.addInitScript(() => {
+    window.__TRAIL_GATED__ = true
+    // this browser is already theirs, so nothing the harness stored is wiped
+    if (localStorage.getItem('trail-train.person') == null) localStorage.setItem('trail-train.person', 'ui-runner@example.com')
+  })
   await page.route('**/__gate/**', async (route) => {
     const url = new URL(route.request().url())
     calls.push(`${route.request().method()} ${url.pathname}${url.search}`)
     if (url.pathname === '/__gate/me') {
-      return route.fulfill({ json: { email: 'ui-runner@example.com', owner: false, dailyAgentRuns: 10 } })
+      return route.fulfill({ json: { email: 'ui-runner@example.com', owner, dailyAgentRuns: 10 } })
     }
     if (url.pathname === '/__gate/connections') {
       return route.fulfill({
@@ -120,6 +130,39 @@ test('the today view offers the same button where it says the ring is missing', 
   await notice.getByRole('button', { name: /show how to connect/i }).click()
   await expect(notice.getByRole('link', { name: 'Connect Oura' })).toHaveAttribute('href', '/__gate/connect/oura')
   await expect(notice).not.toContainText(/npm run|terminal/)
+})
+
+test('the owner is sent to the gate page that says what is missing', async ({ page }) => {
+  await mockGate(page, { unavailable: ['oura'], owner: true, calls: [] })
+  await page.goto(`${base}/#/settings/connections`)
+  const oura = card(page, 'Oura ring')
+  await expect(oura).toContainText('Not available on this trail-train yet.')
+  await expect(oura.getByRole('link', { name: 'Set up Oura' })).toHaveAttribute('href', '/__gate/connect/oura')
+})
+
+test('the today view offers no steps for a provider that cannot be connected', async ({ page }) => {
+  await mockGate(page, { unavailable: ['oura'], calls: [] })
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /today/i }).click()
+  const notice = page.getByRole('group', { name: 'ring connection' })
+  await expect(notice).toContainText('Not available on this trail-train yet.')
+  await expect(notice).toContainText('Not available')
+  await expect(notice.getByRole('button', { name: /show how to/i })).toHaveCount(0)
+  await expect(notice.getByRole('link')).toHaveCount(0)
+})
+
+test('a stale calendar points at settings, not at a script', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.route('**/google-cal.json*', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), fetched_at: '2020-01-01T00:00:00Z' } })
+  })
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  const stale = page.getByRole('link', { name: /reconnect google/ })
+  await expect(stale).toHaveAttribute('href', '#/settings/connections/google')
+  await expect(stale).toHaveAttribute('title', /Settings → Connections/)
+  await expect(stale).not.toHaveAttribute('title', /node scripts/)
 })
 
 test('the account section signs out', async ({ page }) => {

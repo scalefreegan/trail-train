@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { useGated } from "../account/useGate";
 import { createPortal } from "react-dom";
 import type { FuelPlan, NutritionConfig } from "./nutrition";
 import { useRacePlan } from "./useRacePlan";
@@ -22,6 +23,7 @@ export function DropBagCard({ plan, cfg, onClose }: {
   cfg: NutritionConfig;
   onClose: () => void;
 }) {
+  const gated = useGated() === true;
   const { race } = useRacePlan();
 
   // the vest note must match the FIRST leg's fill instruction on the fuel
@@ -160,7 +162,7 @@ export function DropBagCard({ plan, cfg, onClose }: {
                           <b style={{ color: INK }}>gear:</b>{" "}
                           {bag.gear.length > 0
                             ? bag.gear.join(" · ")
-                            : <i>unplanned — add this station to drop_bag_gear in the race folder&rsquo;s nutrition.json</i>}
+                            : <i>{gated ? "unplanned — no gear listed for this station" : <>unplanned — add this station to drop_bag_gear in the race folder&rsquo;s nutrition.json</>}</i>}
                         </td>
                       </tr>
                     </React.Fragment>
@@ -180,7 +182,7 @@ export function DropBagCard({ plan, cfg, onClose }: {
               <div style={{ fontSize: "6px", color: MUTED, paddingTop: 1.5 }}>
                 add <b>+1 gel · +1 tab spare per bag</b> · hcf = High Carb scoops (1 per MIX flask; W flasks are plain water, no scoop)
                 · gel {cfg.gel.carb_g}g · blk pack {cfg.bloks.carb_g}g · flask notes assume the printed projection — running well behind? keep the spare
-                · edit gear + constants in nutrition.json
+                {!gated && " · edit gear + constants in nutrition.json"}
               </div>
             </div>
           </div>

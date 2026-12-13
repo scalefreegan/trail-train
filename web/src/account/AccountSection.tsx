@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { allowanceLabel } from "./gateContract";
 import { useMe } from "./useGate";
+import { wipeBrowserData } from "./person";
 
 /** Who is signed in, what their AI allowance is, and the way out. At the foot
     of settings, gated only. `confirmLeave` is false to stay (unsaved edits). */
@@ -16,6 +17,8 @@ export function AccountSection({ confirmLeave }: { confirmLeave: () => boolean }
     try {
       const r = await fetch("/__gate/logout", { method: "POST" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      // whoever signs in here next starts with nothing of this person's
+      wipeBrowserData(me?.email);
       window.location.assign("/__gate/login");
     } catch (e) {
       setError(`Sign out did not work (${(e as Error).message}). Try again.`);
