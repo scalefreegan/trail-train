@@ -8,7 +8,7 @@ import {
   recoveryStanding, upcomingDays, type BriefDay, type ConnectionNotice, type Tone,
 } from "./standing";
 import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
-import { useGated } from "../account/useGate";
+import { useConnections, useGated } from "../account/useGate";
 import { codeBlock, olStyle } from "../setup/styles";
 
 /* ------------------------------------------------------------------ */
@@ -306,6 +306,8 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const calendar = notice.kind === "calendar";
   const what = calendar ? "calendar" : "ring";
   const gated = useGated() === true;
+  const connections = useConnections(gated);
+  const unavailable = connections.data?.[calendar ? "google" : "oura"]?.available === false;
   const id = `connect-${notice.kind}`;
   const resync = (
     <button type="button" className="today-btn" disabled={syncing} onClick={refresh} style={{ marginTop: 6 }}>
@@ -335,8 +337,12 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
             <>
               {notice.mode === "reconnect" && !calendar && <p>Open the Oura app on your phone and let the ring sync. Still nothing? Reconnect.</p>}
               <Full />
-              <p>Then pull the data in:</p>
-              {resync}
+              {!unavailable && (
+                <>
+                  <p>Then pull the data in:</p>
+                  {resync}
+                </>
+              )}
             </>
           ) : notice.mode === "connect" ? (
             <>

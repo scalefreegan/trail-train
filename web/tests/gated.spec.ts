@@ -27,10 +27,10 @@ test.afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
-type Gate = { linked?: Record<string, boolean>; calls: string[] }
+type Gate = { linked?: Record<string, boolean>; unavailable?: string[]; calls: string[] }
 
 /** Stand in for gate/app.mjs: its JSON endpoints, and a stub sign-in page. */
-async function mockGate(page: Page, { linked = {}, calls }: Gate) {
+async function mockGate(page: Page, { linked = {}, unavailable = [], calls }: Gate) {
   await page.route('**/__gate/**', async (route) => {
     const url = new URL(route.request().url())
     calls.push(`${route.request().method()} ${url.pathname}${url.search}`)
@@ -39,7 +39,9 @@ async function mockGate(page: Page, { linked = {}, calls }: Gate) {
     }
     if (url.pathname === '/__gate/connections') {
       return route.fulfill({
-        json: Object.fromEntries(['strava', 'oura', 'google'].map((s) => [s, { connected: !!linked[s] }])),
+        json: Object.fromEntries(['strava', 'oura', 'google'].map((s) => [s, {
+          connected: !!linked[s], available: !unavailable.includes(s),
+        }])),
       })
     }
     if (url.pathname === '/__gate/logout') return route.fulfill({ json: { ok: true } })
@@ -79,19 +81,35 @@ test('a linked source with nothing pulled yet says so', async ({ page }) => {
   await expect(oura.getByRole('link', { name: 'Reconnect Oura' })).toBeVisible()
 })
 
-test('coming back from a connect says how it went and cleans the address', async ({ page }) => {
+test('coming back from a connect says how it went on that card and cleans the address', async ({ page }) => {
   await mockGate(page, { calls: [] })
-  await page.goto(`${base}/#/settings/connections?connected=google`)
-  await expect(page.getByRole('alert')).toHaveText('Google Calendar is connected. Resync from the top bar to pull your data.')
-  await expect(page).toHaveURL(/#\/settings\/connections$/)
+  await page.goto(`${base}/?connected=google#/settings/connections/google`)
+  await expect(card(page, 'Google Calendar').getByRole('alert'))
+    .toHaveText('Google Calendar is connected. Resync from the top bar to pull your data.')
+  await expect(page).toHaveURL(`${base}/#/settings/connections/google`)
 
-  await page.goto('about:blank')
-  await page.goto(`${base}/#/settings/connections?connect_error=strava&reason=access_denied`)
-  await expect(page.getByRole('alert')).toHaveText('Strava was not connected: access was declined.')
-  await expect(page).toHaveURL(/#\/settings\/connections$/)
+  await page.goto(`${base}/?connect_error=strava&reason=denied#/settings/connections/strava`)
+  await expect(card(page, 'Strava').getByRole('alert')).toHaveText('Strava was not connected: access was declined.')
+  await expect(page.getByRole('alert')).toHaveCount(1)
+  await expect(page).toHaveURL(`${base}/#/settings/connections/strava`)
   await page.reload()
   await expect(card(page, 'Strava')).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('a provider the owner has not set up is not offered', async ({ page }) => {
+  await mockGate(page, { unavailable: ['oura', 'google'], calls: [] })
+  await page.goto(`${base}/#/settings/connections`)
+  const oura = card(page, 'Oura ring')
+  await expect(oura).toContainText('not available')
+  await expect(oura).toContainText('Oura is not available on this Trail Train.')
+  await expect(oura.getByRole('link')).toHaveCount(0)
+  // synced before: the data stays, with no way offered to reconnect
+  const calendar = card(page, 'Google Calendar')
+  await expect(calendar).toContainText('Google Calendar is not available on this Trail Train.')
+  await expect(calendar).not.toContainText(/connect again|reconnect/i)
+  await expect(calendar.getByRole('link')).toHaveCount(0)
+  await expect(card(page, 'Strava').getByRole('link', { name: 'Connect Strava' })).toBeVisible()
 })
 
 test('the today view offers the same button where it says the ring is missing', async ({ page }) => {

@@ -1,7 +1,7 @@
 /* ------------------------------------------------------------------ */
 /*  What the page knows about the accounts gate (docs/PRD-accounts.md):*/
 /*  the shapes of its browser endpoints, the sign-in address, and the  */
-/*  hash a provider connect comes back to. Pure, so it is tested once  */
+/*  query a provider connect comes back with. Pure, so it is tested once  */
 /*  (scripts/gate-contract.test.mjs).                                  */
 /* ------------------------------------------------------------------ */
 
@@ -17,8 +17,9 @@ export const SERVICE_NAME: Record<Service, string> = {
 /** GET /__gate/me */
 export type Me = { email: string; owner: boolean; dailyAgentRuns: number | null };
 
-/** GET /__gate/connections */
-export type Connections = Record<Service, { connected: boolean }>;
+/** GET /__gate/connections. `available: false` when the owner has not set up
+    that provider's app, so there is nothing to connect to. */
+export type Connections = Record<Service, { connected: boolean; available: boolean }>;
 
 export const connectUrl = (svc: Service) => `/__gate/connect/${svc}`;
 
@@ -38,27 +39,44 @@ export type ConnectResult =
 const isService = (s: string | null): s is Service =>
   !!s && (SERVICES as readonly string[]).includes(s);
 
-/** `…?connected=<svc>` or `…?connect_error=<svc>&reason=<code>` on the hash
-    the connect flow redirects to; null for any other hash. */
-export function parseConnectResult(hash: string): ConnectResult | null {
-  const q = hash.indexOf("?");
-  if (q < 0) return null;
-  const params = new URLSearchParams(hash.slice(q + 1));
+/** The connect flow redirects to `/?connected=<svc>` or
+    `/?connect_error=<svc>&reason=<code>`, both with the service's card as the
+    hash; null for any other query. */
+export function parseConnectResult(search: string): ConnectResult | null {
+  const params = new URLSearchParams(search);
   const done = params.get("connected");
   if (isService(done)) return { ok: true, service: done };
   const failed = params.get("connect_error");
-  if (!isService(failed)) return null;
-  // shown on screen, and anyone can write a link: only something code-shaped
-  const reason = params.get("reason");
-  return { ok: false, service: failed, reason: reason && /^[\w.-]{1,64}$/.test(reason) ? reason : null };
+  return isService(failed) ? { ok: false, service: failed, reason: params.get("reason") } : null;
 }
 
-/** The sentence the Connections tab shows for a finished connect. */
+/** The query without the connect flow's own parameters. */
+export function withoutConnectResult(search: string): string {
+  const params = new URLSearchParams(search);
+  for (const key of ["connected", "connect_error", "reason"]) params.delete(key);
+  const rest = params.toString();
+  return rest ? `?${rest}` : "";
+}
+
+/** One sentence per reason code. Anything else gets the plain "try again":
+    the query is anyone's to write, so none of it is put on screen. */
+const WHY: Record<string, (name: string) => string> = {
+  denied: () => "access was declined.",
+  provider_error: (name) => `${name} reported an error. Try again in a moment.`,
+  expired: () => "the sign-in took too long, or had already been used. Try again.",
+  exchange_failed: (name) => `${name} would not complete the sign-in. Try again.`,
+  scope: () => "a permission it needs was left unticked. Try again and allow everything it asks for.",
+  no_refresh_token: (name) => `${name} did not grant lasting access. Remove Trail Train from your ${name} account's connected apps, then connect again.`,
+  not_configured: (name) => `this Trail Train has no ${name} app set up. Ask its owner.`,
+  save_failed: () => "the sign-in worked but could not be saved. Try again, and tell the owner if it repeats.",
+};
+
+/** The sentence the service's card shows for a finished connect. */
 export function connectMessage(r: ConnectResult): string {
   const name = SERVICE_NAME[r.service];
   if (r.ok) return `${name} is connected. Resync from the top bar to pull your data.`;
-  if (r.reason === "access_denied") return `${name} was not connected: access was declined.`;
-  return `${name} was not connected. Try again.${r.reason ? ` (${r.reason.replace(/_/g, " ")})` : ""}`;
+  const why = r.reason && Object.hasOwn(WHY, r.reason) ? WHY[r.reason](name) : "something went wrong. Try again.";
+  return `${name} was not connected: ${why}`;
 }
 
 /** "owner", or what a day allows. */

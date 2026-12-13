@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ALLOWANCE_USED_UP, allowanceLabel, connectMessage, connectUrl, isSignedOut, loginUrl, parseConnectResult,
+  withoutConnectResult,
 } from "../web/src/account/gateContract.ts";
 import { parseSettingsHash } from "../web/src/settings/route.ts";
 import { ALLOWANCE_USED_UP as SERVER_SENTENCE } from "./agent-run.mjs";
@@ -25,23 +26,33 @@ test("only a 401 that says signed_out is a lost session", () => {
   assert.equal(isSignedOut(403, { code: "signed_out" }), false);
 });
 
-test("the connect flow's hash opens the connections tab and reads as a result", () => {
-  const ok = "#/settings/connections?connected=strava";
-  assert.deepEqual(parseSettingsHash(ok), { tab: "connections", focus: null });
-  assert.deepEqual(parseConnectResult(ok), { ok: true, service: "strava" });
-  const bad = "#/settings/connections?connect_error=google&reason=access_denied";
-  assert.deepEqual(parseConnectResult(bad), { ok: false, service: "google", reason: "access_denied" });
-  assert.match(connectMessage(parseConnectResult(bad)), /Google Calendar was not connected: access was declined/);
+test("the connect flow lands on the service's card and reads its query", () => {
+  assert.deepEqual(parseSettingsHash("#/settings/connections/strava"), { tab: "connections", focus: "strava" });
+  assert.deepEqual(parseConnectResult("?connected=strava"), { ok: true, service: "strava" });
+  const bad = parseConnectResult("?connect_error=google&reason=denied");
+  assert.deepEqual(bad, { ok: false, service: "google", reason: "denied" });
+  assert.equal(connectMessage(bad), "Google Calendar was not connected: access was declined.");
   assert.equal(connectUrl("oura"), "/__gate/connect/oura");
 });
 
-test("an unknown service or a reason that is not a code is not shown", () => {
-  assert.equal(parseConnectResult("#/settings/connections"), null);
-  assert.equal(parseConnectResult("#/settings/connections?connected=fax"), null);
-  const r = parseConnectResult("#/settings/connections?connect_error=oura&reason=call%20this%20number");
-  assert.equal(r.reason, null);
-  assert.equal(connectMessage(r), "Oura was not connected. Try again.");
-  assert.match(connectMessage({ ok: false, service: "oura", reason: "state_mismatch" }), /\(state mismatch\)$/);
+test("every reason code has its own sentence", () => {
+  const codes = ["denied", "provider_error", "expired", "exchange_failed", "scope", "no_refresh_token", "not_configured", "save_failed"];
+  const said = codes.map((reason) => connectMessage({ ok: false, service: "oura", reason }));
+  assert.equal(new Set(said).size, codes.length);
+  for (const s of said) assert.doesNotMatch(s, /something went wrong|_/);
+});
+
+test("an unknown service is no result, and an unknown reason is not echoed", () => {
+  assert.equal(parseConnectResult(""), null);
+  assert.equal(parseConnectResult("?connected=fax"), null);
+  for (const reason of [null, "call this number", "toString"]) {
+    assert.equal(connectMessage({ ok: false, service: "oura", reason }), "Oura was not connected: something went wrong. Try again.");
+  }
+});
+
+test("only the connect parameters are taken off the query", () => {
+  assert.equal(withoutConnectResult("?connect_error=oura&reason=denied"), "");
+  assert.equal(withoutConnectResult("?x=1&connected=oura"), "?x=1");
 });
 
 test("the allowance line", () => {

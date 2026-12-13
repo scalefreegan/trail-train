@@ -3,10 +3,12 @@ import { relativeAgo, useAgentReadout, useGoogleCal, useOura, useRefresh, useStr
 import { localDay, recoveryStanding } from "../today/standing";
 import { CoachSetupSteps, GoogleSetupSteps, OuraSetupSteps, StravaSetupSteps } from "../setup/steps";
 import { codeChip } from "../setup/styles";
-import { connectMessage, parseConnectResult, SERVICES, type Service } from "../account/gateContract";
+import {
+  connectMessage, parseConnectResult, SERVICES, withoutConnectResult, type ConnectResult, type Service,
+} from "../account/gateContract";
 import { useConnections, useGated } from "../account/useGate";
 import { connectionStatus, type ConnectionState, type ConnectionStatus } from "./connectionStatus";
-import { settingsHash, type ConnectionKey, type SettingsTab } from "./route";
+import type { ConnectionKey, SettingsTab } from "./route";
 
 /* ------------------------------------------------------------------ */
 /*  Settings → Connections: one card per source, saying whether it is  */
@@ -66,11 +68,10 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
   const connections = useConnections(gated);
   // how a connect that has just come back went; read once, then taken off the
   // address so a reload or a copied link does not say it again
-  const [result] = useState(() => parseConnectResult(window.location.hash));
+  const [result] = useState(() => parseConnectResult(window.location.search));
   useEffect(() => {
-    if (parseConnectResult(window.location.hash)) {
-      history.replaceState(null, "", settingsHash("connections"));
-    }
+    const { pathname, search, hash } = window.location;
+    if (parseConnectResult(search)) history.replaceState(null, "", pathname + withoutConnectResult(search) + hash);
   }, []);
   // re-read each minute so "14h ago" and the stale cut-over move on their own
   const [now, setNow] = useState(() => new Date());
@@ -177,7 +178,18 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
         }
         continue;
       }
-      const linked = connections.data?.[c.key]?.connected;
+      const answer = connections.data?.[c.key];
+      // no app to connect to: the card says so where the button would be,
+      // and nothing above it may send the athlete to that button
+      if (answer?.available === false) {
+        if (c.status.state === "missing") {
+          c.label = "not available";
+          c.status = { ...c.status, problem: null };
+        }
+        c.fix = null;
+        continue;
+      }
+      const linked = answer?.connected;
       if (linked && c.status.state === "missing") {
         c.label = "not synced yet";
         c.status = { ...c.status, problem: "Linked, with nothing pulled yet. Resync from the top bar." };
@@ -200,25 +212,20 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
         Where the coach's data comes from. Tokens stay on {gated ? "the computer that runs Trail Train" : "this machine"}, and
         the <b>resync</b> button in the top bar pulls from every source here.
       </p>
-      {gated && result && (
-        <p role="alert" className="today-card" style={{
-          marginBottom: 14, padding: "12px 16px", fontSize: 13, lineHeight: 1.55,
-          borderColor: result.ok ? "var(--pine)" : "var(--ember)", color: result.ok ? "var(--pine)" : "var(--ember)",
-        }}>
-          {connectMessage(result)}
-        </p>
-      )}
       <p className="eyebrow" role="status" style={{ color: needs ? "var(--lamp)" : "var(--mist-dim)", marginBottom: 16 }}>
         {working} of {cards.length} connected{needs > 0 && ` · ${needs} need${needs === 1 ? "s" : ""} you`}
       </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} gated={gated} />)}
+        {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} gated={gated}
+            result={gated && result?.service === c.key ? result : null} />)}
       </div>
     </div>
   );
 }
 
-function ConnectionCard({ card, focused, gated }: { card: Card; focused: boolean; gated: boolean }) {
+function ConnectionCard({ card, focused, gated, result }: {
+  card: Card; focused: boolean; gated: boolean; result: ConnectResult | null;
+}) {
   const { key, title, role, status, holds, fix, steps } = card;
   const { state, syncedAt, problem } = status;
   // steps start open where there is something to set up, or when a link
@@ -252,6 +259,11 @@ function ConnectionCard({ card, focused, gated }: { card: Card; focused: boolean
         </span>
       </div>
       <p className="settings-hint" style={{ marginTop: 6 }}>{role}</p>
+      {result && (
+        <p role="alert" style={{ marginTop: 10, fontSize: 13, lineHeight: 1.55, color: result.ok ? "var(--pine)" : "var(--ember)" }}>
+          {connectMessage(result)}
+        </p>
+      )}
       {state !== "loading" && state !== "missing" && (
         <dl className="settings-facts">
           <dt>last synced</dt>

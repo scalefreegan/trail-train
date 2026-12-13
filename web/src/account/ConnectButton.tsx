@@ -7,6 +7,9 @@ export function ConnectService({ service }: { service: Service }) {
   const { data, failed } = useConnections(true);
   const name = SERVICE_NAME[service];
   if (!data && !failed) return <p className="settings-hint" style={{ marginTop: 10 }}>checking the connection…</p>;
+  if (data?.[service]?.available === false) {
+    return <p className="settings-hint" style={{ marginTop: 10 }}>{name} is not available on this Trail Train.</p>;
+  }
   const connected = data?.[service]?.connected === true;
   return (
     <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
