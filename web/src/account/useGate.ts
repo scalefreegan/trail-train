@@ -73,12 +73,20 @@ export function useConnections(enabled: boolean): ConnectionsAnswer {
   return answer;
 }
 
+/** As askConnections: one request shared by everything that asks together. */
+let meInFlight: Promise<Me> | null = null;
+
+export function askMe(): Promise<Me> {
+  meInFlight ??= getJson<Me>("/__gate/me").finally(() => { meInFlight = null; });
+  return meInFlight;
+}
+
 export function useMe(enabled: boolean): Me | null {
   const [me, setMe] = useState<Me | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    getJson<Me>("/__gate/me").then(
+    askMe().then(
       (d) => { if (!cancelled) setMe(d); },
       // the section still offers sign out, which needs no answer from here
       () => {},

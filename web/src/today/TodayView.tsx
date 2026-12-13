@@ -9,6 +9,7 @@ import {
 } from "./standing";
 import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
 import { useConnections, useGated } from "../account/useGate";
+import { ConnectService } from "../account/ConnectButton";
 import { codeBlock, olStyle } from "../setup/styles";
 
 /* ------------------------------------------------------------------ */
@@ -307,7 +308,10 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const what = calendar ? "calendar" : "ring";
   const gated = useGated() === true;
   const connections = useConnections(gated);
-  const unavailable = connections.data?.[calendar ? "google" : "oura"]?.available === false;
+  const service = calendar ? "google" : "oura";
+  const unavailable = connections.data?.[service]?.available === false;
+  // behind the gate, offer the steps only once it is known there is something to connect
+  const offered = !unavailable && (!gated || connections.data != null || connections.failed);
   const id = `connect-${notice.kind}`;
   const resync = (
     <button type="button" className="today-btn" disabled={syncing} onClick={refresh} style={{ marginTop: 6 }}>
@@ -321,28 +325,28 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
       style={{ borderColor: warn ? "var(--lamp-deep)" : "var(--edge-bright)" }}
     >
       <div className="eyebrow" style={{ color: warn ? "var(--lamp)" : "var(--mist-dim)" }}>
-        {warn ? "Needs you" : "Optional · set up"}
+        {unavailable && !warn ? "Not available" : warn ? "Needs you" : "Optional · set up"}
       </div>
       <p style={{ marginTop: 6, fontSize: 15, lineHeight: 1.5 }}>{notice.text}</p>
-      <button
-        type="button" className="today-btn" style={{ marginTop: 12 }}
-        aria-expanded={open} aria-controls={open ? id : undefined}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? "Hide the steps" : `Show how to ${notice.mode} the ${what}`}
-      </button>
-      {open && (
+      {/* nothing to connect to: say so here, as the Connections card does */}
+      {unavailable && <ConnectService service={service} />}
+      {offered && (
+        <button
+          type="button" className="today-btn" style={{ marginTop: 12 }}
+          aria-expanded={open} aria-controls={open ? id : undefined}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "Hide the steps" : `Show how to ${notice.mode} the ${what}`}
+        </button>
+      )}
+      {offered && open && (
         <div id={id} className="today-steps">
           {gated ? (
             <>
               {notice.mode === "reconnect" && !calendar && <p>Open the Oura app on your phone and let the ring sync. Still nothing? Reconnect.</p>}
               <Full />
-              {!unavailable && (
-                <>
-                  <p>Then pull the data in:</p>
-                  {resync}
-                </>
-              )}
+              <p>Then pull the data in:</p>
+              {resync}
             </>
           ) : notice.mode === "connect" ? (
             <>

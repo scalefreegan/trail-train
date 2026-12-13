@@ -1,14 +1,22 @@
 import { connectUrl, SERVICE_NAME, type Service } from "./gateContract";
-import { useConnections } from "./useGate";
+import { useConnections, useMe } from "./useGate";
 
 /** The gated replacement for a source's terminal steps: connected or not,
     and the link that starts the provider's sign-in. */
 export function ConnectService({ service }: { service: Service }) {
   const { data, failed } = useConnections(true);
   const name = SERVICE_NAME[service];
+  const unavailable = data?.[service]?.available === false;
+  const owner = useMe(unavailable)?.owner === true;
   if (!data && !failed) return <p className="settings-hint" style={{ marginTop: 10 }}>checking the connection…</p>;
-  if (data?.[service]?.available === false) {
-    return <p className="settings-hint" style={{ marginTop: 10 }}>Not available on this trail-train yet.</p>;
+  if (unavailable) {
+    // the owner can fix it: the gate's page for it names the file to fill in
+    return (
+      <p className="settings-hint" style={{ marginTop: 10 }}>
+        Not available on this trail-train yet.
+        {owner && <> <a href={connectUrl(service)} style={{ color: "var(--lamp)" }}>Set up {name}</a></>}
+      </p>
+    );
   }
   const connected = data?.[service]?.connected === true;
   return (
