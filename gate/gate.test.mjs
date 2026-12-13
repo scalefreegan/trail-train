@@ -1,0 +1,390 @@
+// The gate end to end over real HTTP: sign-in through the login page's
+// nonce, who gets in and who does not, what a signed-out browser sees, the
+// Host and Origin refusals, and the proxy (HTTP, streaming and a WebSocket
+// round trip) against a tiny fake backend. Google is a local key set;
+// backends are stubbed onto the fake (supervisor.test.mjs covers the real
+// supervisor); every port is ephemeral.
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { test } from 'node:test'
+
+import { createThrottle } from './http-util.mjs'
+import { cookieAttrs, cookieValue, startGate } from './harness.mjs'
+import { FRIEND, OWNER, TAILNET, googleStandIn } from './testkit.mjs'
+
+const NAV = { 'sec-fetch-mode': 'navigate', accept: 'text/html' }
+const FETCH = { 'sec-fetch-mode': 'cors', accept: 'application/json' }
+
+test('the login page: CSP for Google\'s button only, a fresh httpOnly nonce, the client id, a clean next', async (t) => {
+  const g = await startGate(t)
+  const page = await g.call({ path: '/__gate/login?next=%2Frace%3Ftab%3Dfuel', headers: NAV })
+  assert.equal(page.status, 200)
+  const csp = page.headers['content-security-policy']
+  assert.match(csp, /script-src 'self' https:\/\/accounts\.google\.com\/gsi\/client(;|$)/)
+  assert.match(csp, /frame-src https:\/\/accounts\.google\.com\/gsi\//)
+  assert.match(csp, /connect-src 'self' https:\/\/accounts\.google\.com\/gsi\//)
+  assert.match(csp, /style-src 'self' https:\/\/accounts\.google\.com\/gsi\/style/)
+  assert.match(csp, /default-src 'none'/)
+  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/)
+  assert.equal(page.headers['cross-origin-opener-policy'], 'same-origin-allow-popups')
+  assert.doesNotMatch(page.text, /<script>|<style>|style="/, 'nothing inline for the CSP to have to allow')
+
+  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  assert.match(nonce, /^[A-Za-z0-9_-]{32}$/)
+  assert.deepEqual(cookieAttrs(page.headers['set-cookie'], 'tt_nonce'), ['path=/__gate', 'max-age=1800', 'httponly', 'samesite=strict'])
+  assert.ok(page.text.includes(`data-nonce="${nonce}"`))
+  assert.ok(page.text.includes('data-client-id="1234567890-test.apps.googleusercontent.com"'))
+  assert.ok(page.text.includes('data-next="/race?tab=fuel"'))
+
+  const again = await g.call({ path: '/__gate/login', headers: NAV })
+  assert.notEqual(cookieValue(again.headers['set-cookie'], 'tt_nonce'), nonce, 'a new nonce per page load')
+
+  const js = await g.call({ path: '/__gate/login.js' })
+  assert.equal(js.status, 200)
+  assert.match(js.headers['content-type'], /javascript/)
+  assert.equal((await g.call({ path: '/__gate/gate.css' })).status, 200)
+  assert.equal((await g.call({ path: '/__gate/favicon.svg' })).headers['content-type'], 'image/svg+xml')
+})
+
+test('the owner signs in: a session cookie with the PRD\'s flags, the nonce cleared, no root made', async (t) => {
+  const g = await startGate(t)
+  const { res, session } = await g.signIn({ email: OWNER, sub: 'owner-sub' }, { next: '/#/race' })
+  assert.equal(res.status, 200, res.text)
+  assert.deepEqual(res.json, { ok: true, next: '/#/race' })
+  assert.match(session, /^[A-Za-z0-9_-]{43}$/)
+  assert.deepEqual(cookieAttrs(res.headers['set-cookie'], 'tt_session'), ['path=/', 'max-age=2592000', 'httponly', 'samesite=lax'])
+  assert.deepEqual(cookieAttrs(res.headers['set-cookie'], 'tt_nonce'), ['path=/__gate', 'max-age=0', 'httponly', 'samesite=strict'], 'single use')
+
+  const me = await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${session}` } })
+  assert.deepEqual(me.json, { email: OWNER, owner: true, dailyAgentRuns: null })
+  assert.equal(fs.existsSync(path.join(g.home, 'users')), false, 'the owner runs on the checkout, not a root of their own')
+  assert.equal(g.supervisor.specs.at(-1).key, 'owner', 'their backend is started right away')
+})
+
+test('a friend on the list gets an account, a root, a capped backend', async (t) => {
+  const g = await startGate(t)
+  const { res, session } = await g.signIn({ email: 'Friend@Example.Test', sub: 'friend-sub' })
+  assert.equal(res.status, 200, res.text)
+  const users = JSON.parse(fs.readFileSync(path.join(g.home, 'users.json'), 'utf8'))
+  const { id, email } = users['friend-sub']
+  assert.equal(email, FRIEND, 'stored case-folded')
+  assert.ok(fs.lstatSync(path.join(g.home, 'users', id, 'root', 'scripts')).isSymbolicLink())
+  const me = await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${session}` } })
+  assert.deepEqual(me.json, { email: FRIEND, owner: false, dailyAgentRuns: 3 })
+  // Sign-in kicks the backend off without waiting for it; a request through
+  // to the app is what is guaranteed to have started it.
+  assert.equal((await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })).status, 200)
+  const spec = g.supervisor.specs.find((s) => s.key === id)
+  assert.equal(spec.env.TRAIL_PROJECT_ROOT, path.join(g.home, 'users', id, 'root'))
+  assert.equal(spec.env.TRAIL_SECRETS_HOME, path.join(g.home, 'users', id, 'secrets'))
+  assert.equal(spec.env.TRAIL_AGENT_DAILY_CAP, '3')
+  assert.equal(spec.env.TRAIL_GATED, '1')
+  assert.equal(spec.env.TRAIL_ALLOWED_ORIGINS, `${g.local},${TAILNET}`)
+})
+
+test('not on the list: told it is invite-only, and nothing is written about them', async (t) => {
+  const g = await startGate(t)
+  const { res, session } = await g.signIn({ email: 'stranger@example.test', sub: 'stranger-sub' })
+  assert.equal(res.status, 403)
+  assert.equal(res.json.code, 'not_invited')
+  assert.match(res.json.error, /invite-only — ask its owner for access/)
+  assert.equal(session, undefined)
+  assert.equal(fs.existsSync(path.join(g.home, 'users.json')), false, 'no account')
+  assert.equal(fs.existsSync(path.join(g.home, 'users')), false, 'no root')
+  assert.ok(!g.logs.join('\n').includes('stranger'), 'not even a log line with their address')
+
+  const page = await g.call({ path: '/__gate/not-invited', headers: NAV })
+  assert.equal(page.status, 200)
+  assert.match(page.text, /invite-only — ask its owner for access/)
+})
+
+test('sign-in refusals over HTTP: no nonce cookie, someone else\'s nonce, a bad token, not JSON, wrong origin', async (t) => {
+  const g = await startGate(t)
+  const post = (headers, body) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', ...headers }, body })
+  const token = await g.google.token({ nonce: 'abc' })
+
+  let r = await post({}, { credential: token })
+  assert.deepEqual([r.status, r.json.code], [401, 'sign_in_expired'])
+  r = await post({ cookie: 'tt_nonce=different' }, { credential: token })
+  assert.deepEqual([r.status, r.json.code], [401, 'bad_nonce'])
+  r = await post({ cookie: 'tt_nonce=abc' }, { credential: 'garbage' })
+  assert.deepEqual([r.status, r.json.code], [401, 'bad_token'])
+  r = await post({ cookie: 'tt_nonce=abc' }, { credential: await g.google.token({ nonce: 'abc', email_verified: false }) })
+  assert.deepEqual([r.status, r.json.code], [401, 'email_unverified'])
+  r = await post({ cookie: 'tt_nonce=abc', 'content-type': 'text/plain' }, { credential: token })
+  assert.equal(r.status, 415)
+  r = await post({ cookie: 'tt_nonce=abc' }, '{not json')
+  assert.equal(r.status, 400)
+  r = await post({ cookie: 'tt_nonce=abc', origin: 'https://evil.example' }, { credential: token })
+  assert.equal(r.status, 403, 'a cross-site page cannot post a credential in')
+  r = await post({ cookie: 'tt_nonce=abc' }, { credential: token })
+  assert.equal(r.status, 200, 'and the same token with everything right does sign in')
+})
+
+test('sign-in attempts are throttled per client', async (t) => {
+  const g = await startGate(t, { throttle: createThrottle({ limit: 2, globalLimit: 100 }) })
+  const attempt = (xff) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: { credential: 'x' } })
+  assert.equal((await attempt('100.64.0.1')).status, 401)
+  assert.equal((await attempt('100.64.0.1')).status, 401)
+  const third = await attempt('100.64.0.1')
+  assert.equal(third.status, 429)
+  assert.equal(third.json.code, 'slow_down')
+  assert.ok(Number(third.headers['retry-after']) > 0)
+  assert.equal((await attempt('100.64.0.2')).status, 401, 'another person on the tailnet is not held up')
+})
+
+test('signed out: a page load is sent to sign-in with next; anything else gets 401 signed_out', async (t) => {
+  const g = await startGate(t)
+  const nav = await g.call({ path: '/race?tab=fuel', headers: NAV })
+  assert.equal(nav.status, 302)
+  assert.equal(nav.headers.location, '/__gate/login?next=%2Frace%3Ftab%3Dfuel')
+  const api = await g.call({ path: '/api/races', headers: FETCH })
+  assert.equal(api.status, 401)
+  assert.equal(api.json.code, 'signed_out')
+  const asset = await g.call({ path: '/strava.json', headers: { 'sec-fetch-mode': 'no-cors' } })
+  assert.equal(asset.status, 401)
+  const bogus = await g.call({ path: '/', headers: { ...NAV, cookie: 'tt_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })
+  assert.equal(bogus.status, 302, 'a made-up session is no session')
+  assert.ok(cookieAttrs(bogus.headers['set-cookie'], 'tt_session').includes('max-age=0'), 'and the dead cookie is cleared')
+  assert.equal(nav.headers['set-cookie'], undefined, 'no cookie, nothing to clear')
+  assert.equal(g.backend.seen.length, 0, 'nothing reached a backend')
+  const me = await g.call({ path: '/__gate/me' })
+  assert.equal(me.status, 401)
+})
+
+test('open redirects are refused wherever next is read', async (t) => {
+  const g = await startGate(t)
+  for (const next of ['//evil.example', 'https://evil.example', '/\\evil.example', '/.//evil.example']) {
+    const page = await g.call({ path: `/__gate/login?next=${encodeURIComponent(next)}`, headers: NAV })
+    assert.ok(page.text.includes('data-next="/"'), `login page for ${next}`)
+  }
+  const { res, session } = await g.signIn({}, { next: '//evil.example/steal' })
+  assert.equal(res.json.next, '/', 'the sign-in answer')
+  const already = await g.call({ path: `/__gate/login?next=${encodeURIComponent('https://evil.example')}`, headers: { ...NAV, cookie: `tt_session=${session}` } })
+  assert.equal(already.status, 302)
+  assert.equal(already.headers.location, '/', 'already signed in: straight on, but only to a local path')
+  const signedOutNav = await g.call({ path: '//evil.example/x', headers: NAV })
+  assert.equal(signedOutNav.headers.location, `/__gate/login?next=${encodeURIComponent('/')}`, 'a scheme-relative request path is not echoed into next')
+})
+
+test('Host must be a configured origin\'s; state changes need a configured Origin', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const cookie = `tt_session=${session}`
+  for (const host of ['evil.example', '127.0.0.1:38100', `localhost:${g.port + 1}`, '']) {
+    const r = await g.call({ path: '/', headers: { ...NAV, cookie, host } })
+    assert.equal(r.status, 403, `Host ${JSON.stringify(host)}`)
+  }
+  const tailnet = await g.call({ path: '/x', headers: { ...FETCH, cookie, host: 'trail.example-tailnet.ts.net' } })
+  assert.equal(tailnet.status, 200, 'the tailnet name is configured')
+
+  const evil = await g.call({ method: 'POST', path: '/api/race/activate', headers: { cookie, origin: 'https://evil.example', 'content-type': 'application/json' }, body: {} })
+  assert.equal(evil.status, 403)
+  const none = await g.call({ method: 'POST', path: '/api/race/activate', headers: { cookie, origin: undefined, 'content-type': 'application/json' }, body: {} })
+  assert.equal(none.status, 403, 'no Origin and no Sec-Fetch-Site')
+  const same = await g.call({ method: 'POST', path: '/api/race/activate', headers: { cookie, origin: undefined, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, body: {} })
+  assert.equal(same.status, 200)
+  const logout = await g.call({ method: 'POST', path: '/__gate/logout', headers: { cookie, origin: 'https://evil.example' } })
+  assert.equal(logout.status, 403, 'not even sign-out can be forced cross-site')
+  assert.equal(g.backend.seen.length, 2, 'only the two allowed requests reached the backend')
+})
+
+test('over the https origin the session cookie is Secure', async (t) => {
+  const g = await startGate(t)
+  const host = 'trail.example-tailnet.ts.net'
+  const { res } = await g.signIn({}, { headers: { host, origin: TAILNET } })
+  assert.equal(res.status, 200, res.text)
+  assert.ok(cookieAttrs(res.headers['set-cookie'], 'tt_session').includes('secure'))
+  const page = await g.call({ path: '/__gate/login', headers: { host } })
+  assert.ok(cookieAttrs(page.headers['set-cookie'], 'tt_nonce').includes('secure'))
+})
+
+test('proxying: method, path, body and status pass through; Host is loopback; tt_* cookies stay behind', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const r = await g.call({
+    method: 'POST', path: '/api/thing?x=1',
+    headers: { cookie: `theme=dark; tt_session=${session}; tt_nonce=zzz`, 'content-type': 'application/json', 'x-forwarded-for': '6.6.6.6' },
+    body: { hello: 'world' },
+  })
+  assert.equal(r.status, 200)
+  assert.equal(r.headers['x-backend'], 'yes')
+  const seen = r.json
+  assert.equal(seen.method, 'POST')
+  assert.equal(seen.url, '/api/thing?x=1')
+  assert.equal(seen.body, '{"hello":"world"}')
+  assert.equal(seen.headers.host, `127.0.0.1:${g.backend.port}`)
+  assert.equal(seen.headers.cookie, 'theme=dark')
+  assert.equal(seen.headers.origin, g.local, 'Origin untouched — the backend checks it against TRAIL_ALLOWED_ORIGINS')
+  assert.equal(seen.headers['x-forwarded-host'], g.hostHeader)
+  assert.equal(seen.headers['x-forwarded-proto'], 'http')
+  assert.equal(seen.headers['x-forwarded-for'], undefined, 'not passed on from the client')
+
+  const teapot = await g.call({ path: '/teapot', headers: { ...FETCH, cookie: `tt_session=${session}` } })
+  assert.equal(teapot.status, 418, 'the backend\'s status, not the gate\'s')
+  const noCookie = await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })
+  assert.equal(noCookie.json.headers.cookie, undefined, 'only tt_* cookies: no Cookie header at all')
+})
+
+test('proxying streams: an SSE response arrives in pieces, with the backend\'s own cookies', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const chunks = []
+  const res = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: g.port, path: '/stream', headers: { host: g.hostHeader, cookie: `tt_session=${session}`, ...FETCH } }, resolve)
+    req.on('error', reject)
+    req.end()
+  })
+  res.on('data', (c) => chunks.push(c.toString()))
+  await new Promise((r) => res.on('end', r))
+  assert.equal(res.headers['content-type'], 'text/event-stream')
+  assert.deepEqual(res.headers['set-cookie'], ['app=1; Path=/'])
+  assert.ok(chunks.length >= 2, `streamed, not buffered (${chunks.length} chunk(s))`)
+  assert.equal(chunks.join(''), 'data: one\n\ndata: two\n\n')
+})
+
+/** Open a WebSocket handshake through the gate; resolves with the upgraded
+ *  socket, or the refusal's status line. */
+function upgrade(g, headers) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: g.port, path: '/?token=vite-ws-token',
+      headers: { host: g.hostHeader, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-protocol': 'vite-hmr', ...headers },
+    })
+    req.on('upgrade', (res, socket) => resolve({ status: 101, res, socket }))
+    req.on('response', (res) => { res.resume(); resolve({ status: res.statusCode }) })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+test('a WebSocket upgrade (Vite HMR) round-trips through the gate', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const up = await upgrade(g, { origin: g.local, cookie: `tt_session=${session}; other=1` })
+  assert.equal(up.status, 101)
+  assert.equal(up.res.headers['sec-websocket-accept'], 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+  const echoed = new Promise((resolve) => up.socket.once('data', (d) => resolve(d.toString())))
+  up.socket.write('ping from the browser')
+  assert.equal(await echoed, 'ping from the browser')
+  up.socket.destroy()
+
+  const seen = g.backend.seen.find((s) => s.upgrade)
+  assert.equal(seen.url, '/?token=vite-ws-token', 'the query (Vite\'s WS token) survives')
+  assert.equal(seen.headers.host, `127.0.0.1:${g.backend.port}`)
+  assert.equal(seen.headers.cookie, 'other=1')
+  assert.equal(seen.headers['sec-websocket-protocol'], 'vite-hmr')
+})
+
+test('WebSocket refusals: no session, a foreign Origin, a foreign Host, and the backend\'s own no', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const cookie = `tt_session=${session}`
+  assert.equal((await upgrade(g, { origin: g.local })).status, 401)
+  assert.equal((await upgrade(g, { origin: 'https://evil.example', cookie })).status, 403, 'cross-site WebSocket hijacking')
+  assert.equal((await upgrade(g, { cookie })).status, 403, 'no Origin at all')
+  assert.equal((await upgrade(g, { origin: g.local, cookie, host: 'evil.example' })).status, 403)
+  const refused = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: g.port, path: '/refuse', headers: { host: g.hostHeader, origin: g.local, cookie, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'x', 'sec-websocket-version': '13' } })
+    req.on('response', (res) => { let b = ''; res.on('data', (c) => { b += c }); res.on('end', () => resolve({ status: res.statusCode, body: b })) })
+    req.on('upgrade', () => reject(new Error('should not upgrade')))
+    req.on('error', reject)
+    req.end()
+  })
+  assert.deepEqual(refused, { status: 403, body: 'nope' }, 'the backend\'s refusal is passed through')
+})
+
+test('taken off the allowlist: locked out on the very next request, every session, backend stopped', async (t) => {
+  const g = await startGate(t)
+  const { session: laptop } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const { session: phone } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const { id } = JSON.parse(fs.readFileSync(path.join(g.home, 'users.json'), 'utf8'))['friend-sub']
+  assert.equal((await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${laptop}` } })).status, 200)
+
+  g.rewriteConfig({ users: [] })
+  const out = await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${laptop}` } })
+  assert.equal(out.status, 401)
+  assert.equal(out.json.code, 'signed_out')
+  assert.equal((await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${phone}` } })).status, 401, 'the other device too')
+  assert.deepEqual(g.supervisor.stopped, [id])
+  assert.equal(g.store._sessions.size, 0)
+
+  // Put back on the list, the old sessions stay dead; signing in again works.
+  g.rewriteConfig({ users: [{ email: FRIEND }] })
+  assert.equal((await g.call({ path: '/x', headers: { ...FETCH, cookie: `tt_session=${phone}` } })).status, 401)
+  const { res } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  assert.equal(res.status, 200)
+})
+
+test('sign-out ends the session and clears the cookie; a form post lands on the login page', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const out = await g.call({ method: 'POST', path: '/__gate/logout', headers: { cookie: `tt_session=${session}` } })
+  assert.equal(out.status, 200)
+  assert.deepEqual(out.json, { ok: true })
+  assert.deepEqual(cookieAttrs(out.headers['set-cookie'], 'tt_session'), ['path=/', 'max-age=0', 'httponly', 'samesite=lax'])
+  assert.equal((await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${session}` } })).status, 401)
+
+  const { session: s2 } = await g.signIn()
+  const form = await g.call({ method: 'POST', path: '/__gate/logout', headers: { cookie: `tt_session=${s2}`, 'sec-fetch-mode': 'navigate' } })
+  assert.equal(form.status, 303)
+  assert.equal(form.headers.location, '/__gate/login')
+})
+
+test('signing in over an existing session replaces it', async (t) => {
+  const g = await startGate(t)
+  const { session: old } = await g.signIn()
+  const { res, session } = await g.signIn({}, { cookie: `tt_session=${old}` })
+  assert.equal(res.status, 200)
+  assert.notEqual(session, old)
+  assert.equal((await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${old}` } })).status, 401)
+})
+
+test('while a backend boots: page loads get a self-refreshing "starting" page, fetches a 503', async (t) => {
+  const g = await startGate(t, { ready: false })
+  const { session } = await g.signIn()
+  const page = await g.call({ path: '/', headers: { ...NAV, cookie: `tt_session=${session}` } })
+  assert.equal(page.status, 503)
+  assert.match(page.text, /Starting your app/)
+  assert.match(page.text, /http-equiv="refresh"/)
+  assert.ok(page.headers['content-security-policy'])
+  const api = await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })
+  assert.equal(api.status, 503)
+  assert.equal(api.json.code, 'starting')
+  assert.equal((await upgrade(g, { origin: g.local, cookie: `tt_session=${session}` })).status, 503)
+  g.supervisor.ready = true
+  assert.equal((await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })).status, 200)
+})
+
+test('a backend that cannot be reached answers "starting", not a raw socket error', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  // Point the stub at a port nothing listens on: the backend has just died.
+  const dead = await new Promise((r) => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
+  g.supervisor.get('owner').port = dead
+  const r = await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })
+  assert.equal(r.status, 503)
+  assert.equal(r.json.code, 'starting')
+})
+
+test('the health check answers without a session, and gate pages that do not exist are 404', async (t) => {
+  const g = await startGate(t)
+  const h = await g.call({ path: '/__gate/health' })
+  assert.equal(h.status, 200)
+  assert.equal(h.text, 'Trail Train gate: ok')
+  assert.equal((await g.call({ path: '/__gate/nope' })).status, 404)
+  assert.equal((await g.call({ path: '/__gate/google' })).status, 404, 'sign-in is POST only')
+})
+
+test('a key set from another run cannot sign anybody in', async (t) => {
+  const g = await startGate(t)
+  const impostor = await googleStandIn()
+  const page = await g.call({ path: '/__gate/login' })
+  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}` }, body: { credential: await impostor.token({ nonce }) } })
+  assert.equal(r.status, 401)
+  assert.equal(r.json.code, 'bad_token')
+})
