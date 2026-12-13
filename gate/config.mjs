@@ -4,7 +4,7 @@
 // look like — a typo here is the owner locking themself out, or letting
 // somebody in.
 //
-// The file is re-read whenever its mtime changes (checked at most every
+// The file is re-read whenever it changes on disk (checked at most every
 // RELOAD_EVERY_MS), so removing a person from `users` locks them out on their
 // very next request without a restart. A reload that fails validation keeps
 // the last good config and logs why: the gate refusing every request because
@@ -163,9 +163,13 @@ const RELOAD_EVERY_MS = 500
  */
 export function watchConfig(file, { log = (m) => console.error(m), clock = Date.now } = {}) {
   let current = readConfigFile(file) // throws: no config, no gate
-  let mtimeMs = fs.statSync(file).mtimeMs
+  // mtime alone can miss an edit (two writes inside the clock's resolution);
+  // size and inode catch most of those, and the inode changes on every
+  // editor's save-by-rename.
+  const stamp = (st) => `${st.mtimeMs}|${st.size}|${st.ino}`
+  let loaded = stamp(fs.statSync(file))
   let checkedAt = clock()
-  let lastBadMtime = null
+  let lastBad = null
 
   return {
     file,
@@ -175,20 +179,21 @@ export function watchConfig(file, { log = (m) => console.error(m), clock = Date.
       checkedAt = now
       let st
       try { st = fs.statSync(file) } catch (e) {
-        if (lastBadMtime !== 'missing') log(`[gate] ${file} is gone (${e.code}); keeping the last good config`)
-        lastBadMtime = 'missing'
+        if (lastBad !== 'missing') log(`[gate] ${file} is gone (${e.code}); keeping the last good config`)
+        lastBad = 'missing'
         return current
       }
-      if (st.mtimeMs === mtimeMs) return current
+      const seen = stamp(st)
+      if (seen === loaded) return current
       try {
         current = readConfigFile(file)
-        mtimeMs = st.mtimeMs
-        lastBadMtime = null
+        loaded = seen
+        lastBad = null
         log(`[gate] reloaded ${file}`)
       } catch (e) {
         // Logged once per bad edit, not once per request.
-        if (lastBadMtime !== st.mtimeMs) log(`[gate] ${e.message}\n[gate] keeping the last good config until the file is fixed`)
-        lastBadMtime = st.mtimeMs
+        if (lastBad !== seen) log(`[gate] ${e.message}\n[gate] keeping the last good config until the file is fixed`)
+        lastBad = seen
       }
       return current
     },
