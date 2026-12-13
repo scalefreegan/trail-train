@@ -1036,10 +1036,22 @@ npm run restore:list     # list available backups
 npm run restore          # restore the most recent (snapshots + profile only)
 node ../scripts/restore.mjs --oauth                    # also restore OAuth tokens
 node ../scripts/restore.mjs --from 2026-05-26-1430     # pick a specific backup
+node ../scripts/restore.mjs --gate                     # also the accounts gate's home
+node ../scripts/restore.mjs --gate --oauth             # …and invited people's tokens
 ```
 Keeps the last 10 by default (`--keep N` to change), prunes older. OAuth
 files are written mode 0600. Wire into `launchd` / `cron` for automatic
 recurring backups.
+
+With accounts on ([Sharing it](#sharing-it-accounts-and-google-sign-in)),
+the backup also takes `~/.trail-train`: `gate.json`, `users.json`, and each
+invited person's whole data folder and tokens, all treated as sensitive. It
+leaves out `sessions.json`, because a restored copy would bring back
+sign-ins ended since, and people simply sign in again. It also leaves out
+`logs/` and the caches. Restore never touches the gate's home unless you pass
+`--gate`, so rolling back your own snapshot doesn't roll back everyone else's.
+Quit Trail Train first, and check `gate.json` afterwards: it comes back as it
+was, so anyone you removed since is invited again.
 
 **3. Recovery flow if everything is lost.** All personal data is reproducible
 from the original sources:
