@@ -134,7 +134,7 @@ export function stubFetch(routes = {}) {
  * which no test may touch — with an empty environment (so a developer's own
  * GOOGLE_CAL_API_* exports change nothing) and `fetch` stubbed.
  */
-export async function startGate(t, { config = {}, ready = true, throttle, fetch = stubFetch().fetch, env = {} } = {}) {
+export async function startGate(t, { config = {}, ready = true, throttle, fetch = stubFetch().fetch, env = {}, crewShell = null } = {}) {
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'tt-gate-'))
   const ownerHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'tt-owner-home-'))
   const backend = await fakeBackend(t)
@@ -160,6 +160,7 @@ export async function startGate(t, { config = {}, ready = true, throttle, fetch 
     bootWaitMs: { navigation: 10, other: 10 },
     log,
     connector,
+    crewShell,
   })
   server.on('request', gate.request)
   server.on('upgrade', gate.upgrade)

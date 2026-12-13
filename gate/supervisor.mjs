@@ -44,7 +44,8 @@ export function viteCommand(checkout) {
 
 // Inherited values of these would be somebody else's (a stale shell export,
 // the gate's own test run) — every backend gets exactly the ones it should.
-const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME']
+const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME',
+  'TRAIL_VITE_CACHE_DIR', 'TRAIL_CREW_SHELL']
 
 /**
  * What to start for one signed-in person (docs/PRD-accounts.md, "Backend
@@ -60,10 +61,18 @@ const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAIL
  * it was not told about. The Host it sees is the loopback one the proxy
  * rewrites to, which that guard already accepts.
  *
+ * Every backend's Vite root is the checkout's web/, so without
+ * TRAIL_VITE_CACHE_DIR they would all share one dependency cache
+ * (web/node_modules/.vite), and one re-optimizing it would pull the chunks
+ * out from under the others' open pages. Everyone but the owner gets one in
+ * their own root (.trail/ — left out of backups); the owner keeps the
+ * default, exactly as `npm run dev` has it. TRAIL_CREW_SHELL is the crew
+ * export's prebuilt shell (crew-shell.mjs), when the gate could build one.
+ *
  * @param {{key: string, owner: boolean, config: object, dailyAgentRuns: number|null,
- *   paths?: {root: string, secrets: string}, baseEnv?: NodeJS.ProcessEnv}} p
+ *   paths?: {root: string, secrets: string}, crewShell?: string|null, baseEnv?: NodeJS.ProcessEnv}} p
  */
-export function backendSpec({ key, owner, config, dailyAgentRuns, paths, baseEnv = process.env }) {
+export function backendSpec({ key, owner, config, dailyAgentRuns, paths, crewShell = null, baseEnv = process.env }) {
   const env = { ...baseEnv }
   for (const k of OWNED_ENV) delete env[k]
   env.TRAIL_GATED = '1'
@@ -73,6 +82,8 @@ export function backendSpec({ key, owner, config, dailyAgentRuns, paths, baseEnv
     env.TRAIL_PROJECT_ROOT = paths.root
     env.TRAIL_SECRETS_HOME = paths.secrets
     env.TRAIL_AGENT_DAILY_CAP = String(dailyAgentRuns ?? config.defaultDailyAgentRuns)
+    env.TRAIL_VITE_CACHE_DIR = path.join(paths.root, '.trail', 'vite-cache')
+    if (crewShell) env.TRAIL_CREW_SHELL = crewShell
   }
   return { key, port: owner ? config.ownerPort : null, env }
 }

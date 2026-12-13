@@ -53,7 +53,12 @@ const STATIC = {
  *   log?: (m: string) => void,
  *   connector?: ReturnType<typeof createConnector>,
  *   nonces?: ReturnType<typeof createNonces>,
+ *   crewShell?: Promise<string|null> | string | null,
  * }} deps
+ *
+ * `crewShell` is the crew export's prebuilt shell for invited people
+ * (crew-shell.mjs) — or the build of it, which a friend's backend waits for
+ * before it starts, so it never starts without one the gate could make.
  */
 export function createGate({
   config, store, verify, supervisor, home, checkout,
@@ -62,7 +67,10 @@ export function createGate({
   log = (m) => console.error(m),
   connector = createConnector({ log }),
   nonces = createNonces(),
+  crewShell = null,
 }) {
+  let crewShellPath = null
+  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {})
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
   const NONCE_TTL_S = Math.round(nonces.ttlMs / 1000)
 
@@ -111,7 +119,7 @@ export function createGate({
     const found = store.userById(key)
     const access = found && accessFor(cfg, found.user.email)
     if (!access || access.owner) return null
-    return backendSpec({ key, owner: false, config: cfg, dailyAgentRuns: access.dailyAgentRuns, paths: personPaths(home, key) })
+    return backendSpec({ key, owner: false, config: cfg, dailyAgentRuns: access.dailyAgentRuns, paths: personPaths(home, key), crewShell: crewShellPath })
   }
 
   // ---------- what each person has open ----------
@@ -228,7 +236,7 @@ export function createGate({
     if (running) return Promise.resolve(running)
     if (settingUp.has(key)) return settingUp.get(key)
     const p = (async () => {
-      if (!who.access.owner) await ensureRoot({ home, id: who.user.id, checkout })
+      if (!who.access.owner) await Promise.all([ensureRoot({ home, id: who.user.id, checkout }), crewShellReady])
       const cfg = config.get()
       const now = accessFor(cfg, who.user.email)
       if (!now || keyFor(now, who.user) !== key) return null

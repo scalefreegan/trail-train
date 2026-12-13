@@ -19,6 +19,7 @@
 //   store.mjs       users.json + sessions.json (atomic, mode 600)
 //   google.mjs      ID-token verification (jose), with an injectable key set
 //   roots.mjs       a new person's TRAIL_PROJECT_ROOT and secrets home
+//   crew-shell.mjs  the crew export's shell, built once for invited people
 //   supervisor.mjs  spawning, health-waiting and restarting the backends
 //   proxy.mjs       HTTP + WebSocket reverse proxy
 //   connect.mjs     Strava / Oura / Google Calendar OAuth, tokens into the
@@ -37,6 +38,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createGate } from './app.mjs'
 import { gateHome, watchConfig } from './config.mjs'
+import { buildCrewShell } from './crew-shell.mjs'
 import { googleKeys, makeVerifier } from './google.mjs'
 import { openStore } from './store.mjs'
 import { createSupervisor, viteCommand } from './supervisor.mjs'
@@ -75,7 +77,9 @@ async function main() {
 
   const store = await openStore(home)
   const supervisor = createSupervisor({ logsDir: path.join(home, 'logs'), command: viteCommand(CHECKOUT) })
-  const gate = createGate({ config, store, verify: makeVerifier(googleKeys()), supervisor, home, checkout: CHECKOUT })
+  // Built while the gate starts; a friend's backend waits for it (seconds).
+  const crewShell = buildCrewShell({ checkout: CHECKOUT, outDir: path.join(home, 'crew-shell') })
+  const gate = createGate({ config, store, verify: makeVerifier(googleKeys()), supervisor, home, checkout: CHECKOUT, crewShell })
 
   let stopping = false
   const servers = []

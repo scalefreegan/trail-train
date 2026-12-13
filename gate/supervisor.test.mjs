@@ -60,6 +60,7 @@ test('a backend starts, is health-waited, gets its environment, logs to logs/<ke
     TRAIL_PROJECT_ROOT: '/r/root',
     TRAIL_SECRETS_HOME: '/r/secrets',
     TRAIL_AGENT_DAILY_CAP: '3',
+    TRAIL_VITE_CACHE_DIR: '/r/root/.trail/vite-cache',
     TRAIL_PORT: String(b.port),
   })
   const log = fs.readFileSync(path.join(home, 'logs', 'a1b2c3d4e5f6.log'), 'utf8')
@@ -171,8 +172,8 @@ test('something else answering on a backend\'s port never makes it ready', async
 })
 
 test('the owner\'s backend runs on the checkout with machine-level stores and no cap; inherited TRAIL_* never leak in', () => {
-  const inherited = { PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json' }
-  const owner = backendSpec({ key: 'owner', owner: true, config, dailyAgentRuns: null, baseEnv: inherited })
+  const inherited = { PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json', TRAIL_VITE_CACHE_DIR: '/stale/cache', TRAIL_CREW_SHELL: '/stale/crew.html' }
+  const owner = backendSpec({ key: 'owner', owner: true, config, dailyAgentRuns: null, crewShell: '/gate/crew-shell/crew.html', baseEnv: inherited })
   assert.equal(owner.port, 38110, 'the owner\'s fixed port from gate.json')
   assert.deepEqual(owner.env, {
     PATH: '/bin', HOME: '/Users/owner', TRAIL_FAKE_AGENT: '/keep/me.json',
@@ -182,6 +183,10 @@ test('the owner\'s backend runs on the checkout with machine-level stores and no
   assert.equal(friend.port, null, 'an ephemeral port, picked at each start')
   assert.equal(friend.env.TRAIL_AGENT_DAILY_CAP, '7', 'the default cap when the person has none of their own')
   assert.equal(friend.env.HOME, '/Users/owner', 'HOME stays: `claude -p` runs on the owner\'s account by design')
+  assert.equal(friend.env.TRAIL_VITE_CACHE_DIR, '/r/.trail/vite-cache', 'a Vite dependency cache of their own, not the checkout\'s')
+  assert.equal(friend.env.TRAIL_CREW_SHELL, undefined, 'no shell built, none passed — never the inherited one')
+  const withShell = backendSpec({ key: 'a1', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, crewShell: '/gate/crew-shell/crew.html', baseEnv: inherited })
+  assert.equal(withShell.env.TRAIL_CREW_SHELL, '/gate/crew-shell/crew.html')
   assert.throws(() => backendSpec({ key: 'a1', owner: false, config, dailyAgentRuns: 1 }), /root and secrets/)
 })
 
