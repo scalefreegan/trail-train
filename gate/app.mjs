@@ -12,14 +12,13 @@
 //      allowlist (checked on every request, so an edit to gate.json locks a
 //      person out at once), and is proxied to that person's own backend.
 
-import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { accessFor, normEmail, originForHost } from './config.mjs'
 import { PROVIDERS, createConnector } from './connect.mjs'
-import { SignInError } from './google.mjs'
+import { SignInError, createNonces } from './google.mjs'
 import {
   NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
@@ -31,7 +30,6 @@ import { SESSION_TTL_MS } from './store.mjs'
 import { backendSpec } from './supervisor.mjs'
 
 const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
-const NONCE_TTL_S = 30 * 60
 /** /__gate/connect/<svc> and /__gate/connect/<svc>/callback. */
 const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 /** The owner's backend is one process however many sessions the owner has. */
@@ -54,6 +52,7 @@ const STATIC = {
  *   bootWaitMs?: {navigation: number, other: number},
  *   log?: (m: string) => void,
  *   connector?: ReturnType<typeof createConnector>,
+ *   nonces?: ReturnType<typeof createNonces>,
  * }} deps
  */
 export function createGate({
@@ -62,8 +61,10 @@ export function createGate({
   bootWaitMs = { navigation: 1500, other: 15_000 },
   log = (m) => console.error(m),
   connector = createConnector({ log }),
+  nonces = createNonces(),
 }) {
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
+  const NONCE_TTL_S = Math.round(nonces.ttlMs / 1000)
 
   /** The cookie that carries a session, with the flags the PRD fixes. */
   const sessionCookie = (token, secure) =>
@@ -162,7 +163,7 @@ export function createGate({
       const next = safeNext(query.get('next') ?? '/')
       const who = await identify(req, cfg)
       if (who) return redirect(res, next, who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
-      const nonce = crypto.randomBytes(24).toString('base64url')
+      const nonce = nonces.issue()
       return sendHtml(res, 200, loginPage({ clientId: cfg.googleClientId, nonce, next }), {
         'content-security-policy': LOGIN_CSP,
         // Google's popup has to be able to talk back to this window.
@@ -259,6 +260,13 @@ export function createGate({
     } catch (e) {
       if (!(e instanceof SignInError)) throw e
       return sendJson(res, 401, { code: e.code, error: e.message })
+    }
+    // The token checks out and carries the cookie's nonce; now that nonce has
+    // to be one this gate issued and nobody has used. Spent here, whatever
+    // happens next, so the same credential never signs in twice.
+    if (!nonces.spend(cookies[NONCE_COOKIE])) {
+      return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
+        { 'set-cookie': clearNonce(secure) })
     }
     const access = accessFor(cfg, identity.email)
     if (!access) {

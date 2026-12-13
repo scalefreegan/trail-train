@@ -105,24 +105,47 @@ test('not on the list: told it is invite-only, and nothing is written about them
 test('sign-in refusals over HTTP: no nonce cookie, someone else\'s nonce, a bad token, not JSON, wrong origin', async (t) => {
   const g = await startGate(t)
   const post = (headers, body) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', ...headers }, body })
-  const token = await g.google.token({ nonce: 'abc' })
+  const abc = cookieValue((await g.call({ path: '/__gate/login' })).headers['set-cookie'], 'tt_nonce')
+  const token = await g.google.token({ nonce: abc })
 
   let r = await post({}, { credential: token })
   assert.deepEqual([r.status, r.json.code], [401, 'sign_in_expired'])
   r = await post({ cookie: 'tt_nonce=different' }, { credential: token })
   assert.deepEqual([r.status, r.json.code], [401, 'bad_nonce'])
-  r = await post({ cookie: 'tt_nonce=abc' }, { credential: 'garbage' })
+  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: 'garbage' })
   assert.deepEqual([r.status, r.json.code], [401, 'bad_token'])
-  r = await post({ cookie: 'tt_nonce=abc' }, { credential: await g.google.token({ nonce: 'abc', email_verified: false }) })
+  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: await g.google.token({ nonce: abc, email_verified: false }) })
   assert.deepEqual([r.status, r.json.code], [401, 'email_unverified'])
-  r = await post({ cookie: 'tt_nonce=abc', 'content-type': 'text/plain' }, { credential: token })
+  r = await post({ cookie: `tt_nonce=${abc}`, 'content-type': 'text/plain' }, { credential: token })
   assert.equal(r.status, 415)
-  r = await post({ cookie: 'tt_nonce=abc' }, '{not json')
+  r = await post({ cookie: `tt_nonce=${abc}` }, '{not json')
   assert.equal(r.status, 400)
-  r = await post({ cookie: 'tt_nonce=abc', origin: 'https://evil.example' }, { credential: token })
+  r = await post({ cookie: `tt_nonce=${abc}`, origin: 'https://evil.example' }, { credential: token })
   assert.equal(r.status, 403, 'a cross-site page cannot post a credential in')
-  r = await post({ cookie: 'tt_nonce=abc' }, { credential: token })
-  assert.equal(r.status, 200, 'and the same token with everything right does sign in')
+  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: token })
+  assert.equal(r.status, 200, 'refusals before the token checked out spent nothing: the same token with everything right does sign in')
+})
+
+test('a credential signs in once: replayed with the nonce read out of it, or with one the gate never issued, it is refused', async (t) => {
+  const g = await startGate(t)
+  const { res } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  assert.equal(res.status, 200)
+  const page = await g.call({ path: '/__gate/login' })
+  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  const credential = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce })
+  const post = (n, c = credential) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${n}` }, body: { credential: c } })
+  assert.equal((await post(nonce)).status, 200, 'the real sign-in')
+  // Somebody who captured the credential never saw the page: they read the
+  // nonce out of the token's own payload and set the cookie themselves.
+  const fromToken = JSON.parse(Buffer.from(credential.split('.')[1], 'base64url').toString()).nonce
+  for (let i = 0; i < 2; i++) {
+    const r = await post(fromToken)
+    assert.deepEqual([r.status, r.json.code], [401, 'sign_in_expired'], `replay ${i + 1}`)
+    assert.equal(cookieValue(r.headers['set-cookie'], 'tt_session'), undefined)
+  }
+  const forged = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce: 'never-issued' })
+  assert.equal((await post('never-issued', forged)).json.code, 'sign_in_expired', 'a nonce the gate never handed out')
+  assert.equal(g.store._sessions.size, 2, 'the two genuine sign-ins, nothing more')
 })
 
 test('sign-in attempts are throttled per client', async (t) => {
