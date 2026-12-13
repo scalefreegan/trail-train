@@ -8,6 +8,7 @@ import {
   recoveryStanding, upcomingDays, type BriefDay, type ConnectionNotice, type Tone,
 } from "./standing";
 import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
+import { useGated } from "../account/useGate";
 import { codeBlock, olStyle } from "../setup/styles";
 
 /* ------------------------------------------------------------------ */
@@ -295,7 +296,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
  * One connection that needs the athlete, with what to do about it shown HERE
  * rather than on another tab: a warning when a connection has gone quiet
  * (sign in again), an info when it was never made (first-time setup). Both
- * end the same way — the commands run in a terminal, then a resync.
+ * end the same way — the commands run in a terminal (behind the accounts gate,
+ * a Connect button), then a resync.
  */
 function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const [open, setOpen] = useState(false);
@@ -303,6 +305,7 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const warn = notice.level === "warn";
   const calendar = notice.kind === "calendar";
   const what = calendar ? "calendar" : "ring";
+  const gated = useGated() === true;
   const id = `connect-${notice.kind}`;
   const resync = (
     <button type="button" className="today-btn" disabled={syncing} onClick={refresh} style={{ marginTop: 6 }}>
@@ -328,7 +331,14 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
       </button>
       {open && (
         <div id={id} className="today-steps">
-          {notice.mode === "connect" ? (
+          {gated ? (
+            <>
+              {notice.mode === "reconnect" && !calendar && <p>Open the Oura app on your phone and let the ring sync. Still nothing? Reconnect.</p>}
+              <Full />
+              <p>Then pull the data in:</p>
+              {resync}
+            </>
+          ) : notice.mode === "connect" ? (
             <>
               <p>One-time setup. Commands run in a terminal, from the project's web folder.</p>
               <Full />

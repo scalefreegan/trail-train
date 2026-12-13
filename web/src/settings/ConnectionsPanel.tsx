@@ -3,15 +3,18 @@ import { relativeAgo, useAgentReadout, useGoogleCal, useOura, useRefresh, useStr
 import { localDay, recoveryStanding } from "../today/standing";
 import { CoachSetupSteps, GoogleSetupSteps, OuraSetupSteps, StravaSetupSteps } from "../setup/steps";
 import { codeChip } from "../setup/styles";
+import { connectMessage, parseConnectResult, SERVICES, type Service } from "../account/gateContract";
+import { useConnections, useGated } from "../account/useGate";
 import { connectionStatus, type ConnectionState, type ConnectionStatus } from "./connectionStatus";
-import type { ConnectionKey, SettingsTab } from "./route";
+import { settingsHash, type ConnectionKey, type SettingsTab } from "./route";
 
 /* ------------------------------------------------------------------ */
 /*  Settings → Connections: one card per source, saying whether it is  */
 /*  working, when it last synced, what it holds, and — when it is not  */
 /*  working — what to do. Replaces the setup drawer that sat at the    */
 /*  foot of the training tab. Read-only: the top bar's resync is what  */
-/*  pulls from all of them.                                            */
+/*  pulls from all of them. Behind the accounts gate the terminal      */
+/*  steps give way to Connect buttons (account/ConnectButton.tsx).     */
 /* ------------------------------------------------------------------ */
 
 const STATE_LABEL: Record<ConnectionState, string> = {
@@ -44,7 +47,11 @@ type Card = {
   /** what to do when it is stale or failed — the full steps sit below it */
   fix: React.ReactNode;
   steps: () => React.ReactNode;
+  /** replaces the state's own label (behind the gate) */
+  label?: string;
 };
+
+const isService = (key: ConnectionKey): key is Service => (SERVICES as readonly string[]).includes(key);
 
 export function ConnectionsPanel({ focus, onSelectTab }: {
   focus: ConnectionKey | null;
@@ -54,7 +61,17 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
   const oura = useOura();
   const cal = useGoogleCal();
   const agent = useAgentReadout();
-  const { status: steps } = useRefresh();
+  const { status: steps, allowanceNote } = useRefresh();
+  const gated = useGated() === true;
+  const connections = useConnections(gated);
+  // how a connect that has just come back went; read once, then taken off the
+  // address so a reload or a copied link does not say it again
+  const [result] = useState(() => parseConnectResult(window.location.hash));
+  useEffect(() => {
+    if (parseConnectResult(window.location.hash)) {
+      history.replaceState(null, "", settingsHash("connections"));
+    }
+  }, []);
   // re-read each minute so "14h ago" and the stale cut-over move on their own
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -82,7 +99,7 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
           {latestRun && <> · latest run {fmtDay(latestRun.slice(0, 10))}</>}
         </>
       ) : null,
-      fix: <>Resync from the top bar. If it fails again, redo the setup below.</>,
+      fix: <>Resync from the top bar. If it fails again, {gated ? "reconnect below" : "redo the setup below"}.</>,
       steps: () => <StravaSetupSteps />,
     },
     {
@@ -102,7 +119,10 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
       fix: recovery.state === "stale" ? (
         <>Open the Oura app on your phone and let the ring sync, then resync from the top bar.</>
       ) : (
-        <>Resync from the top bar. If it fails again, sign in again with <code style={codeChip}>npm run auth:oura</code>.</>
+        <>
+          Resync from the top bar. If it fails again,{" "}
+          {gated ? "reconnect below." : <>sign in again with <code style={codeChip}>npm run auth:oura</code>.</>}
+        </>
       ),
       steps: () => <OuraSetupSteps />,
     },
@@ -121,7 +141,7 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
           <button type="button" className="today-link" onClick={() => onSelectTab("calendar")}>choose calendars</button>
         </>
       ) : null,
-      fix: (
+      fix: gated ? <>Reconnect below, then resync from the top bar.</> : (
         <>
           Sign in again with <code style={codeChip}>npm run auth:google</code> (from <code style={codeChip}>web/</code>; your browser opens),
           then resync. If the sign-in keeps expiring within a week, the consent screen is still in "Testing": see step 2 below.
@@ -144,26 +164,61 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
     },
   ];
 
+  // behind the gate the gate knows whether an account is linked, which the
+  // snapshots cannot: linked and not synced yet, or synced once and unlinked
+  if (gated) {
+    for (const c of cards) {
+      if (c.key === "coach") {
+        if (c.status.state === "missing") c.label = "no readout";
+        if (c.status.state === "missing") c.status = { ...c.status, problem: "No readout yet. Resync from the top bar to get one." };
+        if (c.status.state === "failed" && allowanceNote) {
+          c.status = { ...c.status, problem: allowanceNote };
+          c.fix = null;
+        }
+        continue;
+      }
+      const linked = connections.data?.[c.key]?.connected;
+      if (linked && c.status.state === "missing") {
+        c.label = "not synced yet";
+        c.status = { ...c.status, problem: "Linked, with nothing pulled yet. Resync from the top bar." };
+      }
+      // only on the gate's say-so: no answer is not "unlinked"
+      if (linked === false && c.status.state !== "missing" && c.status.state !== "loading") {
+        c.label = "not linked";
+        c.status = { ...c.status, state: "stale", problem: "What you see is from the last sync. Connect again to keep it current." };
+        c.fix = null;
+      }
+    }
+  }
+
   const working = cards.filter((c) => c.status.state === "ok").length;
   const needs = cards.filter((c) => c.status.state === "stale" || c.status.state === "failed").length;
 
   return (
     <div className="settings-section">
       <p className="settings-lede">
-        Where the coach's data comes from. Tokens stay on this machine, and the <b>resync</b> button in the
-        top bar pulls from every source here.
+        Where the coach's data comes from. Tokens stay on {gated ? "the computer that runs Trail Train" : "this machine"}, and
+        the <b>resync</b> button in the top bar pulls from every source here.
       </p>
+      {gated && result && (
+        <p role="alert" className="today-card" style={{
+          marginBottom: 14, padding: "12px 16px", fontSize: 13, lineHeight: 1.55,
+          borderColor: result.ok ? "var(--pine)" : "var(--ember)", color: result.ok ? "var(--pine)" : "var(--ember)",
+        }}>
+          {connectMessage(result)}
+        </p>
+      )}
       <p className="eyebrow" role="status" style={{ color: needs ? "var(--lamp)" : "var(--mist-dim)", marginBottom: 16 }}>
         {working} of {cards.length} connected{needs > 0 && ` · ${needs} need${needs === 1 ? "s" : ""} you`}
       </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} />)}
+        {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} gated={gated} />)}
       </div>
     </div>
   );
 }
 
-function ConnectionCard({ card, focused }: { card: Card; focused: boolean }) {
+function ConnectionCard({ card, focused, gated }: { card: Card; focused: boolean; gated: boolean }) {
   const { key, title, role, status, holds, fix, steps } = card;
   const { state, syncedAt, problem } = status;
   // steps start open where there is something to set up, or when a link
@@ -193,7 +248,7 @@ function ConnectionCard({ card, focused }: { card: Card; focused: boolean }) {
         <h3 id={headId} className="display" style={{ fontSize: 18, fontWeight: 600, margin: 0 }}>{title}</h3>
         <span className="eyebrow" style={{ fontSize: 9, display: "inline-flex", alignItems: "center", gap: 6, color }}>
           <span aria-hidden style={{ width: 6, height: 6, borderRadius: "50%", background: color, display: "inline-block" }} />
-          {STATE_LABEL[state]}
+          {card.label ?? STATE_LABEL[state]}
         </span>
       </div>
       <p className="settings-hint" style={{ marginTop: 6 }}>{role}</p>
@@ -209,7 +264,10 @@ function ConnectionCard({ card, focused }: { card: Card; focused: boolean }) {
           {problem}{state === "stale" || state === "failed" ? <> <span style={{ color: "var(--mist)" }}>{fix}</span></> : null}
         </p>
       )}
-      {state !== "loading" && (
+      {/* behind the gate there is nothing to type: the button is the whole
+          setup, and the coach needs none */}
+      {gated && isService(key) && steps()}
+      {!gated && state !== "loading" && (
         <>
           <button type="button" className="today-btn" style={{ marginTop: 12 }}
             aria-expanded={open} aria-controls={open ? stepsId : undefined}
