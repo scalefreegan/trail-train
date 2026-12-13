@@ -18,6 +18,7 @@ import { usePersistentState, useRefresh, type CoachContext, type TemporaryContex
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS, PHYSIOLOGY_KEYS, type PhysiologyKey } from "../contracts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 import { AccountSection } from "../account/AccountSection";
+import { injectedGated } from "../account/useGate";
 import { SETTINGS_TABS, SETTINGS_TAB_LABEL, type SettingsRoute, type SettingsTab } from "./route";
 
 type Goals = {
@@ -314,8 +315,9 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const { reload: reloadSnapshots } = useRefresh();
   const tab = route.tab;
   const [form, setForm] = useState<FormState | null>(null);
-  // behind the accounts gate, from the same payload as everything else here
-  const [gated, setGated] = useState(false);
+  // behind the accounts gate: the page's own flag, so sign out is there even
+  // when the settings cannot be read; else the payload's word
+  const [gated, setGated] = useState(() => injectedGated() === true);
   // set by sign out once the athlete has agreed to lose their edits, so the
   // browser does not ask a second time on the way to the sign-in page
   const signingOutRef = useRef(false);
@@ -388,7 +390,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   const apply = useCallback((d: SettingsPayload) => {
       const p = d.preferences ?? {};
       setToday(d.today);
-      setGated(d.gated === true);
+      setGated(injectedGated() ?? d.gated === true);
       const loadedCalendarIds = normalizeCalendarIds(
         d.calendar?.calendar_ids ?? ["primary"], d.calendar?.available ?? null);
       setCalendarError(d.calendar_error ?? null);

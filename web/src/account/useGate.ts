@@ -4,6 +4,19 @@ import type { Connections, Me } from "./gateContract";
 /* Whether this backend runs behind the accounts gate (GET /api/settings'
    `gated`), and what the gate says about the person and their connections. */
 
+declare global {
+  interface Window {
+    /** Written into index.html by the dev server when it runs behind the gate
+        (web/vite.config.ts); absent otherwise. */
+    __TRAIL_GATED__?: boolean;
+  }
+}
+
+/** The dev server's own answer, there before the first render; undefined
+    when the page carries none, and /api/settings is asked instead. */
+export const injectedGated = (): boolean | undefined =>
+  typeof window === "undefined" ? undefined : window.__TRAIL_GATED__;
+
 async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -22,10 +35,12 @@ function askGated(): Promise<boolean> {
   return gatedAsked;
 }
 
-/** null until the backend has answered: show neither set of instructions. */
+/** null until the backend has answered: show neither set of instructions.
+    Never null behind the gate, where the page says so itself. */
 export function useGated(): boolean | null {
-  const [gated, setGated] = useState(gatedKnown);
+  const [gated, setGated] = useState(() => injectedGated() ?? gatedKnown);
   useEffect(() => {
+    if (injectedGated() !== undefined) return;
     let cancelled = false;
     void askGated().then((g) => { if (!cancelled) setGated(g); });
     return () => { cancelled = true; };
