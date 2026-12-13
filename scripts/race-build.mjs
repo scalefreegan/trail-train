@@ -40,6 +40,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { fetchPublic } from "./safe-fetch.mjs";
 import { LOW_CONFIDENCE, matchAidStations, parseGpx } from "./aid-match.mjs";
 import { loadRaceFolderAt, raceDir, validateRaceJson } from "./race-config.mjs";
 import { collectUnresolved, draftValidationErrors, kebab } from "./race-intake.mjs";
@@ -94,7 +95,8 @@ function gpxCacheName(url) {
  */
 async function fetchGpx(url) {
   try {
-    const res = await fetch(url, {
+    // public addresses only on a friend's backend (scripts/safe-fetch.mjs)
+    const res = await fetchPublic(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(GPX_TIMEOUT_MS),
       // Same UA the intake fetch uses — some race sites 403 a bare fetch.

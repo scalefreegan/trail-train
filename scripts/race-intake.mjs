@@ -28,6 +28,7 @@ import { raceStart, isValidTimeZone } from "./clock.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { parseGpx } from "./aid-match.mjs";
 import { arg, isFriendBackend, isMainModule, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
+import { fetchPublic } from "./safe-fetch.mjs";
 
 const exec = promisify(execFile);
 
@@ -252,7 +253,9 @@ function cacheName(url, kind) {
 /** Fetch one resource with a timeout and a size cap. Never throws. */
 async function fetchResource(url) {
   try {
-    const res = await fetch(url, {
+    // fetchPublic: on a friend's backend, public addresses only — the URL is
+    // theirs, the machine is the owner's (scripts/safe-fetch.mjs).
+    const res = await fetchPublic(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       // Some race sites 403 a bare fetch; a normal UA is not a trick, it is
