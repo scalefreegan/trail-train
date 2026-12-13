@@ -16,7 +16,18 @@
 //     forwarded in either direction.
 //   - X-Forwarded-Host / X-Forwarded-Proto say where the browser really was,
 //     for anything (phase 2's connect callbacks) that has to build a URL the
-//     browser can follow. Incoming X-Forwarded-* are replaced, never trusted.
+//     browser can follow. Incoming X-Forwarded-*, Forwarded, X-Real-IP and
+//     anything in the gate's own X-Trail-* namespace are dropped, never
+//     trusted: whatever the gate one day tells a backend, a browser must not
+//     be able to say it first.
+//   - A body keeps its framing. Node has already parsed the browser's
+//     (Content-Length, or chunked), so the backend gets the same length, or
+//     a body Node chunks afresh, whatever the method. Without that, Node's
+//     client sends a GET or DELETE body with no framing at all, and the
+//     backend reads it as a second request that never passed the gate's
+//     checks (request smuggling). Framing the gate cannot pass on faithfully
+//     (a transfer-coding other than chunked, Content-Length beside
+//     Transfer-Encoding) is refused with a 400 before anything is forwarded.
 // Everything else — method, path, query, body, status, response headers —
 // passes through untouched and streams without buffering.
 
@@ -26,6 +37,29 @@ const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade',
 ])
+/** Request headers a client may not send through, beyond the hop-by-hop ones. */
+const CLIENT_MAY_NOT_SET = /^(x-forwarded-|x-trail-|forwarded$|x-real-ip$)/
+/** Never removed because Connection names them: they frame the body (or, for
+ *  Host, are rewritten below anyway). */
+const FRAMING = new Set(['content-length', 'host'])
+
+/**
+ * Why a request's body framing cannot be forwarded as it is, or null when it
+ * can. Node's own parser already refuses most malformed framing (duplicate or
+ * listed Content-Length, Content-Length beside chunked); this is the gate's
+ * own word on it, so the guarantee does not rest on parser defaults.
+ * @param {http.IncomingMessage} req
+ * @param {{upgrade?: boolean}} [o] a WebSocket handshake carries no body at all
+ */
+export function framingProblem(req, { upgrade = false } = {}) {
+  const te = req.headers['transfer-encoding']
+  const cl = req.headers['content-length']
+  if (te !== undefined && cl !== undefined) return 'both Content-Length and Transfer-Encoding'
+  if (te !== undefined && String(te).trim().toLowerCase() !== 'chunked') return `Transfer-Encoding "${te}"`
+  if (cl !== undefined && !/^\d+$/.test(String(cl))) return `Content-Length "${cl}"`
+  if (upgrade && (te !== undefined || (cl !== undefined && Number(cl) !== 0))) return 'a body on a WebSocket handshake'
+  return null
+}
 
 /** The Cookie header without the gate's own cookies, or null if nothing is left. */
 export function stripGateCookies(header) {
@@ -41,9 +75,10 @@ function connectionTokens(headers) {
 /** Request headers as the backend should see them. */
 export function forwardHeaders(req, target, { proto, upgrade = false }) {
   const named = connectionTokens(req.headers)
+  for (const k of FRAMING) named.delete(k)
   const out = {}
   for (const [k, v] of Object.entries(req.headers)) {
-    if (HOP_BY_HOP.has(k) || named.has(k) || k === 'host' || k.startsWith('x-forwarded-')) continue
+    if (HOP_BY_HOP.has(k) || named.has(k) || k === 'host' || CLIENT_MAY_NOT_SET.test(k)) continue
     if (k === 'cookie') {
       const c = stripGateCookies(v)
       if (c) out.cookie = c
@@ -51,6 +86,11 @@ export function forwardHeaders(req, target, { proto, upgrade = false }) {
     }
     out[k] = v
   }
+  // Transfer-Encoding is hop-by-hop, so it went above; Node has de-chunked
+  // the body, and setting it again makes Node chunk it afresh for the
+  // backend, for every method (a handshake has no body to frame).
+  if (req.headers['transfer-encoding'] !== undefined && !upgrade) out['transfer-encoding'] = 'chunked'
+  if (upgrade) delete out['content-length']
   out.host = `127.0.0.1:${target.port}`
   if (req.headers.host) out['x-forwarded-host'] = req.headers.host
   out['x-forwarded-proto'] = proto
@@ -82,6 +122,12 @@ function responseHeaders(up, extraSetCookie) {
  *   before any response started (it crashed, or is restarting).
  */
 export function proxyHttp(req, res, target, { proto, extraSetCookie, onUnreachable }) {
+  if (framingProblem(req)) {
+    // The rest of this connection cannot be trusted to line up either.
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', connection: 'close', 'cache-control': 'no-store' })
+    res.end('Malformed request: its body framing cannot be passed on.')
+    return
+  }
   const upstream = http.request({
     host: '127.0.0.1',
     port: target.port,
@@ -114,6 +160,7 @@ export function refuseUpgrade(socket, status, reason) {
  * its 101 (or its refusal) back, then splice the two sockets together.
  */
 export function proxyUpgrade(req, socket, head, target, { proto }) {
+  if (framingProblem(req, { upgrade: true })) return refuseUpgrade(socket, 400, 'Bad Request')
   socket.setNoDelay(true)
   socket.setTimeout(0)
   const upstream = http.request({
