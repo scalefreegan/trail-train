@@ -1,0 +1,153 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { test, expect, type Page } from './trail-train'
+import { makeProjectRoot, startServer } from './launch.mjs'
+
+/**
+ * Behind the accounts gate (TRAIL_GATED=1): Connect buttons in place of the
+ * terminal steps, the account section, and what happens when the session ends.
+ * A second server on its own root; the gate itself is route-mocked, and no
+ * resync or chat request reaches the server.
+ */
+
+let base = ''
+let root = ''
+let stop: () => Promise<void> = async () => {}
+
+test.beforeAll(async () => {
+  root = await makeProjectRoot()
+  // no ring snapshot: the "never synced" side of the cards
+  await fs.rm(path.join(root, 'web', 'public', 'oura.json'))
+  const server = await startServer({ root, extraEnv: { TRAIL_GATED: '1' } })
+  base = server.baseURL
+  stop = server.stop
+})
+test.afterAll(async () => {
+  await stop()
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+type Gate = { linked?: Record<string, boolean>; calls: string[] }
+
+/** Stand in for gate/app.mjs: its JSON endpoints, and a stub sign-in page. */
+async function mockGate(page: Page, { linked = {}, calls }: Gate) {
+  await page.route('**/__gate/**', async (route) => {
+    const url = new URL(route.request().url())
+    calls.push(`${route.request().method()} ${url.pathname}${url.search}`)
+    if (url.pathname === '/__gate/me') {
+      return route.fulfill({ json: { email: 'ui-runner@example.com', owner: false, dailyAgentRuns: 10 } })
+    }
+    if (url.pathname === '/__gate/connections') {
+      return route.fulfill({
+        json: Object.fromEntries(['strava', 'oura', 'google'].map((s) => [s, { connected: !!linked[s] }])),
+      })
+    }
+    if (url.pathname === '/__gate/logout') return route.fulfill({ json: { ok: true } })
+    return route.fulfill({ contentType: 'text/html', body: '<title>ui sign in</title><h1>ui sign in</h1>' })
+  })
+}
+
+const card = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
+
+test('connections offer Connect and Reconnect instead of terminal steps', async ({ page, trouble }) => {
+  await mockGate(page, { linked: { strava: true }, calls: [] })
+  await page.goto(`${base}/#/settings/connections`)
+
+  await expect(card(page, 'Strava').getByRole('link', { name: 'Reconnect Strava' }))
+    .toHaveAttribute('href', '/__gate/connect/strava')
+  await expect(card(page, 'Oura ring').getByRole('link', { name: 'Connect Oura' }))
+    .toHaveAttribute('href', '/__gate/connect/oura')
+  await expect(card(page, 'Google Calendar').getByRole('link', { name: 'Connect Google Calendar' }))
+    .toHaveAttribute('href', '/__gate/connect/google')
+
+  // a snapshot with no linked account behind it is not "connected"
+  await expect(card(page, 'Google Calendar')).toContainText('not linked')
+  await expect(card(page, 'Strava')).not.toContainText('not linked')
+
+  const panel = page.getByRole('tabpanel')
+  await expect(panel).not.toContainText(/npm run|\.config\/|terminal|claude -p/)
+  await expect(panel.getByRole('button', { name: /setup steps/ })).toHaveCount(0)
+  expect(trouble.pageErrors).toEqual([])
+})
+
+test('a linked source with nothing pulled yet says so', async ({ page }) => {
+  await mockGate(page, { linked: { oura: true }, calls: [] })
+  await page.goto(`${base}/#/settings/connections`)
+  const oura = card(page, 'Oura ring')
+  await expect(oura).toContainText('not synced yet')
+  await expect(oura).toContainText('Linked, with nothing pulled yet. Resync from the top bar.')
+  await expect(oura.getByRole('link', { name: 'Reconnect Oura' })).toBeVisible()
+})
+
+test('coming back from a connect says how it went and cleans the address', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.goto(`${base}/#/settings/connections?connected=google`)
+  await expect(page.getByRole('alert')).toHaveText('Google Calendar is connected. Resync from the top bar to pull your data.')
+  await expect(page).toHaveURL(/#\/settings\/connections$/)
+
+  await page.goto('about:blank')
+  await page.goto(`${base}/#/settings/connections?connect_error=strava&reason=access_denied`)
+  await expect(page.getByRole('alert')).toHaveText('Strava was not connected: access was declined.')
+  await expect(page).toHaveURL(/#\/settings\/connections$/)
+  await page.reload()
+  await expect(card(page, 'Strava')).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('the today view offers the same button where it says the ring is missing', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /today/i }).click()
+  const notice = page.getByRole('group', { name: 'ring connection' })
+  await notice.getByRole('button', { name: /show how to connect/i }).click()
+  await expect(notice.getByRole('link', { name: 'Connect Oura' })).toHaveAttribute('href', '/__gate/connect/oura')
+  await expect(notice).not.toContainText(/npm run|terminal/)
+})
+
+test('the account section signs out', async ({ page }) => {
+  const calls: string[] = []
+  await mockGate(page, { calls })
+  await page.goto(`${base}/#/settings/athlete`)
+  const account = page.getByRole('region', { name: 'account' })
+  await expect(account).toContainText('ui-runner@example.com')
+  await expect(account).toContainText('10 AI runs a day')
+  await account.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page).toHaveURL(`${base}/__gate/login`)
+  expect(calls).toContain('POST /__gate/logout')
+})
+
+test('a session that has ended goes to sign-in and remembers the place', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.route('**/api/settings*', (route) => route.fulfill({ status: 401, json: { code: 'signed_out' } }))
+  await page.goto(`${base}/#/settings/goals`)
+  await expect(page).toHaveURL(`${base}/__gate/login?next=${encodeURIComponent('/#/settings/goals')}`)
+})
+
+test('a spent daily allowance is said on the resync and in the chat', async ({ page }) => {
+  const message = "Today's AI allowance is used up — it resets at midnight."
+  const sse = (events: [string, unknown][]) => ({
+    contentType: 'text/event-stream',
+    body: events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join(''),
+  })
+  await mockGate(page, { calls: [] })
+  await page.route('**/api/refresh', (route) => route.fulfill(sse([
+    ['step', { id: 'coach', status: 'start', label: 'running coach' }],
+    ['log', { id: 'coach', line: `✗ ${message}`, stream: 'err' }],
+    ['step', { id: 'coach', status: 'error' }],
+    ['done', { ok: false, failed_at: 'coach' }],
+  ])))
+  await page.route('**/api/chat', (route) => route.fulfill(sse([['error', { message }], ['done', { ok: false }]])))
+
+  await page.goto(`${base}/#/settings/connections`)
+  // both mocked above: nothing syncs and nothing spawns
+  await page.getByRole('button', { name: /resync/ }).click()
+  await expect(page.getByText('coach failed · AI allowance used up')).toBeVisible()
+  await expect(card(page, 'Claude coach')).toContainText(message)
+  // the coach rail sits beside the views, not beside settings
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  await expect(page.getByText(`No new readout: ${message}`)).toBeVisible()
+
+  await page.locator('#coach-input').fill('ui question')
+  await page.locator('#coach-input').press('Enter')
+  await expect(page.getByText(message, { exact: true }).last()).toBeVisible()
+})

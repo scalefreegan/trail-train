@@ -260,3 +260,11 @@ test('a save on one tab does not send the goals block it never touched', async (
   await expect(settings.getByRole('status').getByText('saved ✓')).toBeVisible()
   await page.request.put('/api/settings', { data: { preferences: { weekly_rest_day: before } } })
 })
+
+test('ungated: a connect hash is ignored and there is no account section', async ({ page }) => {
+  await page.goto('/#/settings/connections?connected=strava')
+  await expect(page.getByRole('region', { name: 'Strava', exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'account' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /connect/i })).toHaveCount(0)
+})
