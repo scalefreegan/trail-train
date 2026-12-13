@@ -1,13 +1,15 @@
 // What the app knows about the accounts gate (web/src/account/gateContract.ts),
-// imported straight from the TypeScript the app bundles.
+// imported straight from the TypeScript the app bundles, and held against what
+// the gate itself exports.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ALLOWANCE_USED_UP, allowanceLabel, connectMessage, connectUrl, isSignedOut, loginUrl, parseConnectResult,
-  withoutConnectResult,
+  SERVICE_NAME, SERVICES, withoutConnectResult,
 } from "../web/src/account/gateContract.ts";
 import { parseSettingsHash } from "../web/src/settings/route.ts";
 import { ALLOWANCE_USED_UP as SERVER_SENTENCE } from "./agent-run.mjs";
+import { PROVIDERS, REASONS, settingsLocation } from "../gate/connect.mjs";
 
 test("the browser's copy of the cap's sentence is the server's", () => {
   assert.equal(ALLOWANCE_USED_UP, SERVER_SENTENCE);
@@ -26,19 +28,35 @@ test("only a 401 that says signed_out is a lost session", () => {
   assert.equal(isSignedOut(403, { code: "signed_out" }), false);
 });
 
-test("the connect flow lands on the service's card and reads its query", () => {
-  assert.deepEqual(parseSettingsHash("#/settings/connections/strava"), { tab: "connections", focus: "strava" });
-  assert.deepEqual(parseConnectResult("?connected=strava"), { ok: true, service: "strava" });
-  const bad = parseConnectResult("?connect_error=google&reason=denied");
-  assert.deepEqual(bad, { ok: false, service: "google", reason: "denied" });
-  assert.equal(connectMessage(bad), "Google Calendar was not connected: access was declined.");
+test("the app knows the gate's providers by the same names", () => {
+  assert.deepEqual([...SERVICES].sort(), Object.keys(PROVIDERS).sort());
+  for (const svc of SERVICES) assert.equal(SERVICE_NAME[svc], PROVIDERS[svc].name);
+});
+
+// the gate's own redirect, taken apart as the browser does
+const landing = (svc, reason) => {
+  const url = new URL(settingsLocation(svc, reason), "http://x");
+  return { result: parseConnectResult(url.search), route: parseSettingsHash(url.hash), rest: withoutConnectResult(url.search) };
+};
+
+test("every redirect the gate sends lands on the service's card and is read", () => {
+  for (const svc of Object.keys(PROVIDERS)) {
+    assert.deepEqual(landing(svc), {
+      result: { ok: true, service: svc }, route: { tab: "connections", focus: svc }, rest: "",
+    });
+    for (const reason of REASONS) {
+      assert.deepEqual(landing(svc, reason), {
+        result: { ok: false, service: svc, reason }, route: { tab: "connections", focus: svc }, rest: "",
+      });
+    }
+  }
+  assert.equal(connectMessage(landing("google", "denied").result), "Google Calendar was not connected: access was declined.");
   assert.equal(connectUrl("oura"), "/__gate/connect/oura");
 });
 
-test("every reason code has its own sentence", () => {
-  const codes = ["denied", "provider_error", "expired", "exchange_failed", "scope", "no_refresh_token", "not_configured", "save_failed"];
-  const said = codes.map((reason) => connectMessage({ ok: false, service: "oura", reason }));
-  assert.equal(new Set(said).size, codes.length);
+test("every reason code the gate has gets its own sentence", () => {
+  const said = REASONS.map((reason) => connectMessage({ ok: false, service: "oura", reason }));
+  assert.equal(new Set(said).size, REASONS.length);
   for (const s of said) assert.doesNotMatch(s, /something went wrong|_/);
 });
 
