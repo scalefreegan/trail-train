@@ -7,7 +7,7 @@ import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
-import { parseGated, parsePort } from './backend-env.ts'
+import { agentSpawn, ASK_OWNER, isFriendBackend, parseGated, parsePort } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -74,6 +74,11 @@ const PORT = (() => {
   return port
 })()
 const GATED = parseGated(process.env.TRAIL_GATED)
+// A friend's backend: behind the gate and NOT the owner's (backend-env.ts
+// isFriendBackend — TRAIL_SECRETS_HOME is set). Everything below that
+// narrows what a backend serves, spawns or reads keys off this one flag; the
+// owner's backend and the ungated app are untouched by it.
+const FRIEND = isFriendBackend(process.env)
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -441,7 +446,10 @@ function refreshApi(): Plugin {
    outside the TS project), so it is loaded per request like the other script
    imports here. */
 type FailureHint = (text: string) => string | null
-const AUTH_FIX = 'open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry here.'
+// A friend has no terminal on the owner's Mac (same rule as agent-run.mjs authFix).
+const AUTH_FIX = FRIEND
+  ? `${ASK_OWNER} to sign Claude Code in again, then retry here.`
+  : 'open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry here.'
 async function loadFailureHint(projectRoot: string): Promise<FailureHint> {
   try {
     const m = await import(path.join(projectRoot, 'scripts/agent-run.mjs')) as { failureHint: FailureHint }
@@ -598,7 +606,10 @@ function chatApi(): Plugin {
         try {
           facts = await import(path.join(projectRoot, 'scripts/facts.mjs'))
             .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }> }) => m.loadFactsFromRoot(projectRoot))
-          factsPath = path.join(os.tmpdir(), `trail-chat-${Date.now()}.json`)
+          // os.tmpdir() for the owner; under the root for a friend, whose run
+          // may read nothing outside it (scripts/lib.mjs scratchDir)
+          const { scratchDir } = await import(path.join(projectRoot, 'scripts/lib.mjs')) as { scratchDir: (root: string) => Promise<string> }
+          factsPath = path.join(await scratchDir(projectRoot), `trail-chat-${Date.now()}.json`)
           fs.writeFileSync(factsPath, JSON.stringify(facts, null, 2))
         } catch (e) {
           res.statusCode = 500
@@ -663,7 +674,8 @@ function chatApi(): Plugin {
           console.warn(`[chat] race_state block is ~${stateTokens} tokens, over the ~${coachPrompt.RACE_STATE_WARN_TOKENS}-token guideline — it is resent every turn and eats into the ${CHAT_MAX_TURNS}-turn budget`)
         }
         console.log(`[chat] prompt ~${promptTokens} tokens (race_state ~${stateTokens}); budget ${CHAT_MAX_TURNS} turns / ${CHAT_TIMEOUT_MS / 1000}s`)
-        send('start', { facts_path: factsPath, race_state_tokens: stateTokens })
+        // (no path for a friend: theirs sits under the owner's home)
+        send('start', { ...(FRIEND ? {} : { facts_path: factsPath }), race_state_tokens: stateTokens })
 
         let stdout = ''
         let stderrLast = ''
@@ -676,20 +688,35 @@ function chatApi(): Plugin {
         const startedAt = Date.now()
         const hb = setInterval(() => send('heartbeat', { t: Date.now() }), 4000)
 
-        const startAttempt = (promptText: string, maxTurns: number) => {
-          stdout = ''
-          stderrLast = ''
-          proc = spawn('claude', [
+        // How this backend spawns the CLI — web/backend-env.ts agentSpawn, the
+        // one place the friend sandbox is built (runClaudeJson uses it too):
+        // the owner's chat exactly as before, a friend's confined to their root.
+        const spawnSpec = (promptText: string, maxTurns: number) => agentSpawn({
+          args: [
             '-p', promptText,
             '--output-format', 'json',
             '--model', coachPrompt.COACH_MODEL,
             '--max-turns', String(maxTurns),
-            '--allowedTools', 'Read',
             '--append-system-prompt', sysPrompt,
-          // stdin must be ignored (as in scripts/coach.mjs) — the default pipe
-          // stays open forever, and the CLI stalls 3s in -p mode waiting on it,
-          // then emits a "no stdin data received" warning that pollutes stderr.
-          ], { cwd: projectRoot, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+          ],
+          allowedTools: ['Read'],
+          cwd: projectRoot,
+          root: projectRoot,
+        })
+        const startAttempt = (promptText: string, maxTurns: number) => {
+          stdout = ''
+          stderrLast = ''
+          let spec: ReturnType<typeof spawnSpec>
+          try { spec = spawnSpec(promptText, maxTurns) } catch (e) { onProcError(e as Error); return }
+          proc = spawn('claude', spec.args, {
+            cwd: spec.cwd,
+            env: spec.env,
+            detached: true,
+            // stdin must be ignored (as in scripts/coach.mjs) — the default pipe
+            // stays open forever, and the CLI stalls 3s in -p mode waiting on it,
+            // then emits a "no stdin data received" warning that pollutes stderr.
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
 
           proc.stdout!.on('data', (d) => { stdout += d })
           proc.stderr!.on('data', (d) => {
@@ -762,7 +789,9 @@ function chatApi(): Plugin {
 
         function onProcError(err: Error) {
           const msg = (err as NodeJS.ErrnoException).code === 'ENOENT'
-            ? '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server'
+            ? (FRIEND
+              ? `the coach is not available right now — ${ASK_OWNER}`
+              : '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server')
             : `failed to start claude: ${err.message}`
           console.error(`[chat] ${msg}`)
           send('error', { message: msg })
@@ -1017,6 +1046,16 @@ function chatApi(): Plugin {
 
            The run is claimed against the daily cap first, either way, so the
            cap is testable without spend. */
+        // The sandbox is built once before the run is counted: a friend's root
+        // that cannot be resolved is a refusal, never a wider run.
+        try { spawnSpec(prompt, CHAT_MAX_TURNS) } catch (e) {
+          console.error(`[chat] not spawning claude: ${(e as Error).message}`)
+          send('error', { message: FRIEND ? `the coach is not available right now — ${ASK_OWNER}` : `failed to start claude: ${(e as Error).message}` })
+          send('done', { ok: false })
+          cleanup()
+          res.end()
+          return
+        }
         if (!(await claimRun())) return
         const fakeAgentFile = (process.env.TRAIL_FAKE_AGENT || '').trim()
         if (fakeAgentFile) {
