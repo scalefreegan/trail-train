@@ -21,6 +21,8 @@
 //   roots.mjs       a new person's TRAIL_PROJECT_ROOT and secrets home
 //   supervisor.mjs  spawning, health-waiting and restarting the backends
 //   proxy.mjs       HTTP + WebSocket reverse proxy
+//   connect.mjs     Strava / Oura / Google Calendar OAuth, tokens into the
+//                   person's secrets home (the owner's: the real ~/.config)
 //   http-util.mjs   cookies, `next` sanitizing, CSRF and throttle helpers
 //   pages.mjs       the sign-in / invite-only / starting pages (+ public/)
 //   app.mjs         the request handling that ties them together
