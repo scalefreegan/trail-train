@@ -1141,6 +1141,7 @@ export async function planRace({
     maxTurns,
     timeoutSec,
     cwd: root,
+    root,
     model,
     retryNudge: "\n\nIMPORTANT: the previous attempt ran out of tool calls before answering. Do NOT read anything else. Return the JSON object NOW from what you already have, naming anything you could not ground in \"unresolved\".",
     retryMaxTurns: 3,

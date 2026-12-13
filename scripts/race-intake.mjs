@@ -20,7 +20,6 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
@@ -28,7 +27,7 @@ import { RACE_SCHEMA_VERSION, listRaces, raceDir, raceKind, validateRaceJson } f
 import { raceStart, isValidTimeZone } from "./clock.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { parseGpx } from "./aid-match.mjs";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isFriendBackend, isMainModule, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
 
 const exec = promisify(execFile);
 
@@ -630,7 +629,7 @@ ${CONTRACT}`;
  * The per-run prompt: what to look at and where it already is on disk.
  * @returns {string}
  */
-function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir }) {
+function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir, web = true }) {
   // Split the cache by how the agent should actually open it. A cached page
   // is RAW site source — a Squarespace homepage is ~700 KB of boilerplate and
   // reading it costs several turns for nothing, whereas WebFetch returns the
@@ -640,7 +639,9 @@ function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSum
   const files = manifest.filter((m) => m.file && m.kind !== "url");
   const cached = [
     pages.length
-      ? `  WebFetch these (cached raw HTML is at the path in brackets if a fetch fails):\n${pages.map((m) => `    · ${m.role}: ${m.ref}  [${path.join(sourcesDir, m.file)}]`).join("\n")}`
+      ? web
+        ? `  WebFetch these (cached raw HTML is at the path in brackets if a fetch fails):\n${pages.map((m) => `    · ${m.role}: ${m.ref}  [${path.join(sourcesDir, m.file)}]`).join("\n")}`
+        : `  Read these cached pages (raw HTML — read a slice at a time with offset/limit):\n${pages.map((m) => `    · ${m.role}: ${m.ref}\n        ${path.join(sourcesDir, m.file)}`).join("\n")}`
       : "",
     files.length
       ? `  Files already on disk (Read these — do not re-download):\n${files.map((m) => `    · ${m.role}: ${m.ref}\n        ${path.join(sourcesDir, m.file)}`).join("\n")}`
@@ -654,15 +655,18 @@ function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSum
 
 ${extraUrls.length ? `Additional URLs the owner supplied:\n${extraUrls.map((u) => `  · ${u}`).join("\n")}\n` : ""}
 SOURCES ALREADY FETCHED AND CACHED:
-${cached || "  (nothing cached — fetch the site yourself with WebFetch)"}
-${failed ? `\nSOURCES THAT FAILED TO FETCH (use WebFetch on them yourself if they matter):\n${failed}\n` : ""}
+${cached || (web ? "  (nothing cached — fetch the site yourself with WebFetch)" : "  (nothing cached — and this run cannot fetch anything: return nulls and name them in unresolved)")}
+${failed ? (web
+    ? `\nSOURCES THAT FAILED TO FETCH (use WebFetch on them yourself if they matter):\n${failed}\n`
+    : `\nSOURCES THAT FAILED TO FETCH (this run cannot fetch them — name what they would have settled in unresolved):\n${failed}\n`) : ""}
 PDF PAGE IMAGES — Read these to transcribe charts that are images rather than text:
 ${imgList}
 
 ${gpxSummary ? `GPX SANITY CHECK (parsed locally, for cross-checking your aid list — do NOT copy coordinates into your output):\n${gpxSummary}\n` : ""}
-You may also use WebFetch and WebSearch for anything the cache is missing — the race's own
+${web ? `You may also use WebFetch and WebSearch for anything the cache is missing — the race's own
 site first, then the results/tracking hosts. Do not take course facts from third-party
-aggregators when the organizer's own pages say something different.
+aggregators when the organizer's own pages say something different.` : `This run has NO web access — no WebFetch, no WebSearch. Work only from the files listed
+above; anything they do not settle is null and named in "unresolved".`}
 
 ${notes ? `WHAT THE OWNER SAID MATTERS TO THEM:\n${notes}\n` : ""}
 Work through the aid chart carefully — it is the part the human reviewer will check first.
@@ -1307,7 +1311,8 @@ export async function runIntake({
   // Stage everything in a temp dir: the folder name depends on the race NAME,
   // which only the agent can tell us. The cache moves into races/<slug>/sources/
   // once we know where it belongs.
-  const staging = await fs.mkdtemp(path.join(os.tmpdir(), "trail-train-intake-"));
+  // (Under the root on a friend's backend: their agent can read nothing else.)
+  const staging = await fs.mkdtemp(path.join(await scratchDir(root), "trail-train-intake-"));
   const sourcesDir = path.join(staging, "sources");
   await fs.mkdir(sourcesDir, { recursive: true });
   // Set when a failure left the only copy of the agent's output in staging.
@@ -1364,14 +1369,24 @@ export async function runIntake({
 
     /* 4. the agent */
     onProgress({ step: "agent", status: "start", label: "reading sources with the intake agent" });
-    const prompt = buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir });
+    // A friend's run has no WebFetch or WebSearch (web/backend-env.ts
+    // agentSpawn): it reads what step 1 fetched and cached, and the prompt
+    // says so instead of sending it after pages it cannot open.
+    const web = !isFriendBackend();
+    if (!web) {
+      const m = "no web search on this account — the intake agent reads only the pages fetched above; anything they do not say stays unresolved";
+      warnings.push(m);
+      say("agent", m, { stream: "err" });
+    }
+    const prompt = buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir, web });
     const { text, wrapper, retried } = await runAgent({
       prompt,
       systemPrompt: SYSTEM_PROMPT,
-      allowedTools: ["WebFetch", "WebSearch", "Read"],
+      allowedTools: web ? ["WebFetch", "WebSearch", "Read"] : ["Read"],
       maxTurns,
       timeoutSec,
       cwd: root,
+      root,
       model,
       // A blown turn budget on a 100-mile aid chart means "emit what you have
       // and mark the rest unresolved", which is exactly the contract anyway.
