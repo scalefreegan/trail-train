@@ -9,28 +9,32 @@
 //
 // OAuth tokens (access + refresh) are stored at ~/.config/google/tokens.json
 // regardless of how the client creds were sourced.
+//
+// "~" is scripts/lib.mjs secretsHome(): os.homedir() unless TRAIL_SECRETS_HOME
+// names another directory, so every path below is resolved per call.
 
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
-import os from "node:os";
+import { secretsHome } from "./lib.mjs";
 
-export const CONFIG_DIR = path.join(os.homedir(), ".config", "google");
-export const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
-export const TOKENS_PATH = path.join(CONFIG_DIR, "tokens.json");
+export const configDir = () => path.join(secretsHome(), ".config", "google");
+export const configPath = () => path.join(configDir(), "config.json");
+export const tokensPath = () => path.join(configDir(), "tokens.json");
 
 export const REDIRECT_URI_DEFAULT = "http://localhost:5174/google-callback";
 
 function readJsonConfig() {
+  const file = configPath();
   try {
-    const raw = fsSync.readFileSync(CONFIG_PATH, "utf8");
+    const raw = fsSync.readFileSync(file, "utf8");
     const cfg = JSON.parse(raw);
     if (cfg.clientId && cfg.clientSecret) {
       return {
         clientId: cfg.clientId,
         clientSecret: cfg.clientSecret,
         redirectUri: cfg.redirectUri || REDIRECT_URI_DEFAULT,
-        source: CONFIG_PATH,
+        source: file,
       };
     }
   } catch (e) {
@@ -54,7 +58,7 @@ export function readCredentials() {
     "✗ Google credentials not found.",
     "",
     "Expected either:",
-    `  · ${CONFIG_PATH} with { clientId, clientSecret, redirectUri }`,
+    `  · ${configPath()} with { clientId, clientSecret, redirectUri }`,
     "  · env vars GOOGLE_CAL_API_CLIENT_ID / GOOGLE_CAL_API_CLIENT_SECRET (e.g. in ~/.keys)",
     "",
     "If you don't have credentials yet:",
@@ -71,11 +75,11 @@ export const readEnvCredentials = readCredentials;
 export const REDIRECT_URI = REDIRECT_URI_DEFAULT;
 
 export async function loadTokens() {
-  try { return JSON.parse(await fs.readFile(TOKENS_PATH, "utf8")); }
+  try { return JSON.parse(await fs.readFile(tokensPath(), "utf8")); }
   catch (e) { if (e.code === "ENOENT") return {}; throw e; }
 }
 
 export async function saveTokens(tokens) {
-  await fs.mkdir(CONFIG_DIR, { recursive: true });
-  await fs.writeFile(TOKENS_PATH, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+  await fs.mkdir(configDir(), { recursive: true });
+  await fs.writeFile(tokensPath(), JSON.stringify(tokens, null, 2), { mode: 0o600 });
 }

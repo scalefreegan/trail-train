@@ -87,3 +87,10 @@ test("a real (non-fixture) race folder's build/sources/private are still ignored
   // races/mogollon-monster-100-2026/ is the real, committed A-race folder.
   assert.equal(await isIgnored(path.join("races", "mogollon-monster-100-2026", "build", "course.json")), true);
 });
+
+test("the per-root .trail/ bookkeeping (the daily AI-run counter and its lock) is never staged", async () => {
+  // scripts/agent-run.mjs claimAgentRun writes it under the project root,
+  // which for the owner's backend is this checkout.
+  assert.equal(await isIgnored(path.join(".trail", "agent-usage.json")), true);
+  assert.equal(await isIgnored(path.join(".trail", "agent-usage.json.lock")), true);
+});

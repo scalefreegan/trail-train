@@ -11,6 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
+// os.homedir(), not lib.mjs secretsHome(): forecasts are public, non-personal data, so one cache serves every backend.
 const CACHE_PATH = path.join(os.homedir(), ".cache", "trail-train", "weather.json");
 const HOT_THRESHOLD_C = 24;   // ≥ 75°F = "heat exposure"
 

@@ -41,6 +41,7 @@ const SOURCES = [
   { from: path.join(ROOT, "config/active-race.json"),                to: "config/active-race.json",     optional: true },
   { from: path.join(ROOT, "config/goals.json"),                      to: "config/goals.json",           optional: true },
   { from: path.join(ROOT, "config/generic-plan.json"),               to: "config/generic-plan.json",    optional: true },
+  // os.homedir(), not lib.mjs secretsHome(), on purpose: an owner-only tool that backs up the owner's own machine-level tokens.
   { from: path.join(os.homedir(), ".config/strava-mcp/config.json"), to: "oauth/strava-mcp.config.json", optional: true, sensitive: true },
   { from: path.join(os.homedir(), ".config/oura/config.json"),       to: "oauth/oura.config.json",       optional: true, sensitive: true },
   { from: path.join(os.homedir(), ".config/google/tokens.json"),     to: "oauth/google.tokens.json",     optional: true, sensitive: true },

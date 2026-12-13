@@ -19,7 +19,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import http from "node:http";
 import { exec } from "node:child_process";
-import { readCredentials, loadTokens, saveTokens } from "./google-keys.mjs";
+import { readCredentials, loadTokens, saveTokens, tokensPath } from "./google-keys.mjs";
 import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { mapCalendarList } from "./calendar-list.mjs";
 
@@ -283,7 +283,7 @@ async function main() {
 
   if (AUTH) {
     await authFlow(creds);
-    console.log(`✓ authorized — tokens saved to ~/.config/google/tokens.json`);
+    console.log(`✓ authorized — tokens saved to ${tokensPath()}`);
     return;
   }
 

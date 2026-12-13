@@ -7,6 +7,7 @@ import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
+import { parseGated, parsePort } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -63,6 +64,16 @@ function resolveProjectRoot(): string {
   return path.resolve(__dirname, '..')
 }
 const PROJECT_ROOT = resolveProjectRoot()
+
+// TRAIL_PORT and TRAIL_GATED, set by the accounts gate (docs/PRD-accounts.md)
+// for each person's backend; unset, the port is 38100 and the app is ungated
+// exactly as before. Parsed in backend-env.ts, where they are unit-tested.
+const PORT = (() => {
+  const { port, warning } = parsePort(process.env.TRAIL_PORT)
+  if (warning) console.warn(warning)
+  return port
+})()
+const GATED = parseGated(process.env.TRAIL_GATED)
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -444,6 +455,28 @@ async function loadFailureHint(projectRoot: string): Promise<FailureHint> {
   }
 }
 
+/* TRAIL_AGENT_DAILY_CAP (docs/PRD-accounts.md): chat spawns `claude` itself
+   rather than through runClaudeJson, so it counts its runs through the same
+   claimAgentRun in scripts/agent-run.mjs — one counter for the readout, the
+   race agents and chat. Unlike the classifier above, losing this module must
+   not degrade quietly: with a cap set, a run that cannot be counted is
+   refused rather than spent. */
+type ClaimAgentRun = (root: string) => Promise<unknown>
+async function loadClaimAgentRun(projectRoot: string): Promise<ClaimAgentRun> {
+  try {
+    const m = await import(path.join(projectRoot, 'scripts/agent-run.mjs')) as { claimAgentRun: ClaimAgentRun }
+    return m.claimAgentRun
+  } catch (e) {
+    const why = (e as Error).message
+    console.error(`[chat] scripts/agent-run.mjs failed to load — the daily AI allowance cannot be counted: ${why}`)
+    return async () => {
+      if ((process.env.TRAIL_AGENT_DAILY_CAP ?? '').trim()) {
+        throw new Error(`could not check today's AI allowance — scripts/agent-run.mjs failed to load: ${why}`)
+      }
+    }
+  }
+}
+
 /* The coach's system prompt and the model it runs on live in
    scripts/coach-prompt.mjs, shared with the resync readout (scripts/coach.mjs)
    so the two cannot describe the athlete's race differently or spawn different
@@ -576,6 +609,7 @@ function chatApi(): Plugin {
         // loaded before the spawn so the close handlers below can classify
         // synchronously
         const failureHint = await loadFailureHint(projectRoot)
+        const claimAgentRun = await loadClaimAgentRun(projectRoot)
 
         // SSE start
         res.writeHead(200, {
@@ -706,6 +740,26 @@ function chatApi(): Plugin {
           cleanup()
         })
 
+        // One run against TRAIL_AGENT_DAILY_CAP, claimed before every spawn —
+        // the max-turns retry and the TRAIL_FAKE_AGENT reply included. False
+        // means do not spawn: either today's allowance is spent (said on the
+        // stream, which is then closed, like a usage limit) or the request
+        // ended while the claim waited on the counter's lock.
+        const claimRun = async (): Promise<boolean> => {
+          try {
+            await claimAgentRun(projectRoot)
+          } catch (e) {
+            const message = failureHint((e as Error).message) ?? (e as Error).message
+            console.warn(`[chat] not spawning claude: ${message}`)
+            send('error', { message })
+            send('done', { ok: false })
+            cleanup()
+            if (!res.writableEnded) res.end()
+            return false
+          }
+          return !cleanedUp && !res.writableEnded
+        }
+
         function onProcError(err: Error) {
           const msg = (err as NodeJS.ErrnoException).code === 'ENOENT'
             ? '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server'
@@ -744,9 +798,13 @@ function chatApi(): Plugin {
             return false
           }
           retried = true
-          console.warn('[chat] hit the turn limit — retrying once, no-tools')
-          send('notice', { message: 'took too long gathering data — answering from what was read' })
-          startAttempt(prompt + RETRY_NUDGE, 3)
+          // the retry is a second paid run, claimed like the first
+          void claimRun().then((ok) => {
+            if (!ok) return
+            console.warn('[chat] hit the turn limit — retrying once, no-tools')
+            send('notice', { message: 'took too long gathering data — answering from what was read' })
+            startAttempt(prompt + RETRY_NUDGE, 3)
+          })
           return true
         }
 
@@ -955,7 +1013,11 @@ function chatApi(): Plugin {
            Read per request and synchronously, like the seam it mirrors: a
            test that wants a different reply between turns only has to rewrite
            the file. An unreadable file is an error on the stream, never a
-           quiet fall-through to a real spawn. */
+           quiet fall-through to a real spawn.
+
+           The run is claimed against the daily cap first, either way, so the
+           cap is testable without spend. */
+        if (!(await claimRun())) return
         const fakeAgentFile = (process.env.TRAIL_FAKE_AGENT || '').trim()
         if (fakeAgentFile) {
           let canned: string
@@ -1359,6 +1421,9 @@ function settingsApi(): Plugin {
               physiology,
               physiology_warnings: physiologyWarnings,
               today: localToday(),
+              // behind the accounts gate (TRAIL_GATED=1): the connections UI
+              // offers in-browser connect flows instead of terminal commands
+              gated: GATED,
             })
             return
           }
@@ -3490,9 +3555,11 @@ export default defineConfig({
   // silently claims the port so this app hops to 5174+ — which breaks the
   // Trail Train.app launcher's health check and any bookmark. strictPort makes a
   // genuine conflict fail LOUDLY instead of hopping; if 38100 is ever taken,
-  // something is actually wrong.
+  // something is actually wrong. Behind the accounts gate the gate owns 38100
+  // and hands each backend its own TRAIL_PORT (PORT above); strictPort holds
+  // there too.
   server: {
-    port: 38100,
+    port: PORT,
     strictPort: true,
     // `host` stays unset: loopback-only by default, and `npx vite --host`
     // is the deliberate opt-in (README → "Race day on your phone").
@@ -3503,5 +3570,5 @@ export default defineConfig({
     // when the list is empty so the default config is byte-identical.
     ...(ALLOWED_HOSTS.size > 0 ? { allowedHosts: [...ALLOWED_HOSTS] } : {}),
   },
-  preview: { port: 38100, strictPort: true },
+  preview: { port: PORT, strictPort: true },
 })

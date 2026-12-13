@@ -98,6 +98,10 @@ type SettingsPayload = {
       impersonal defaults says so instead of looking personal */
   physiology_warnings?: string[] | null;
   today: string;
+  /** true when the backend runs behind the accounts gate (TRAIL_GATED=1,
+      docs/PRD-accounts.md) — the connections UI then offers in-browser
+      connect flows instead of terminal commands. Not read yet. */
+  gated: boolean;
 };
 
 type AccountCalendar = { id: string; name: string; primary: boolean };

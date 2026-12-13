@@ -18,12 +18,15 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
 import http from "node:http";
 import { exec } from "node:child_process";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, projectRoot, secretsHome, writeJsonAtomic } from "./lib.mjs";
 
-const CONFIG_PATH = path.join(os.homedir(), ".config", "oura", "config.json");
+// "~" above is secretsHome(): os.homedir() unless TRAIL_SECRETS_HOME says
+// otherwise. A function rather than a constant so it follows the environment
+// like every other token store, even though this script runs as its own
+// short-lived process.
+const configPath = () => path.join(secretsHome(), ".config", "oura", "config.json");
 // Resolve the output relative to this file, not the cwd. The documented way to
 // run this is `npm run sync:oura`, whose script lives in web/package.json — npm
 // runs it with cwd=web/, so a cwd-relative path wrote to web/web/public/ and
@@ -68,14 +71,14 @@ function plusDay(isoDate) {
 async function loadConfig() {
   let cfg;
   try {
-    cfg = JSON.parse(await fs.readFile(CONFIG_PATH, "utf8"));
+    cfg = JSON.parse(await fs.readFile(configPath(), "utf8"));
   } catch {
-    console.error(`\n✗ couldn't read ${CONFIG_PATH}\n`);
+    console.error(`\n✗ couldn't read ${configPath()}\n`);
     printSetupHelp();
     process.exit(2);
   }
   if (!cfg.clientId || !cfg.clientSecret) {
-    console.error(`✗ ${CONFIG_PATH} missing clientId / clientSecret\n`);
+    console.error(`✗ ${configPath()} missing clientId / clientSecret\n`);
     printSetupHelp();
     process.exit(2);
   }
@@ -83,8 +86,8 @@ async function loadConfig() {
   return cfg;
 }
 async function saveConfig(cfg) {
-  await fs.mkdir(path.dirname(CONFIG_PATH), { recursive: true });
-  await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  await fs.mkdir(path.dirname(configPath()), { recursive: true });
+  await fs.writeFile(configPath(), JSON.stringify(cfg, null, 2));
 }
 
 function printSetupHelp() {
@@ -92,7 +95,7 @@ function printSetupHelp() {
   console.error("  1. Register an app: https://cloud.ouraring.com/oauth/applications");
   console.error("     · redirect URI: http://localhost:5174/oura-callback");
   console.error("     · scopes: daily, heartrate, tag, personal");
-  console.error(`  2. Save credentials to ${CONFIG_PATH}:`);
+  console.error(`  2. Save credentials to ${configPath()}:`);
   console.error('     {');
   console.error('       "clientId": "...",');
   console.error('       "clientSecret": "...",');
