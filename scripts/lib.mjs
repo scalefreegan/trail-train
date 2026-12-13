@@ -1,9 +1,15 @@
 // Shared helpers for the trail-train scripts.
 
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isFriendBackend } from "../web/backend-env.ts";
+
+// The one rule for "is this a friend's backend" lives in web/backend-env.ts,
+// which web/vite.config.ts imports too; re-exported so scripts need not know.
+export { isFriendBackend };
 
 /**
  * Read a `--name value` CLI argument. Returns `true` for bare flags
@@ -114,22 +120,62 @@ const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
  * (docs/PRD-accounts.md) gives each person's backend their own tokens beside
  * their own TRAIL_PROJECT_ROOT instead of the owner's.
  *
- * Same rules as projectRoot(), for the same reasons: read on every call (the
- * dev server imports the scripts lazily and keeps them cached), and a
- * relative or empty value is ignored with one warning. The owner-only backup
- * and restore scripts deliberately stay on os.homedir() — they copy the
- * owner's own stores, whoever's backend is running.
+ * Read on every call, like projectRoot() (the dev server imports the scripts
+ * lazily and keeps them cached). Unset or blank is the owner's own home. But
+ * unlike projectRoot(), a value that is SET and unusable (relative) throws
+ * rather than falling back: a set TRAIL_SECRETS_HOME is what marks a
+ * friend's backend (isFriendBackend), and the fallback would be the owner's
+ * tokens — a friend's sync would quietly pull the owner's Strava, Oura and
+ * Calendar into the friend's root. The owner-only backup and restore scripts
+ * deliberately stay on os.homedir() — they copy the owner's own stores,
+ * whoever's backend is running.
  * @returns {string} absolute path standing in for the home directory
+ * @throws {Error} when TRAIL_SECRETS_HOME is set but not an absolute path
  */
 export function secretsHome() {
   const raw = (process.env.TRAIL_SECRETS_HOME ?? "").trim();
-  if (raw) {
-    if (path.isAbsolute(raw)) return path.resolve(raw);
-    if (!warnedRelativeSecrets) {
-      warnedRelativeSecrets = true;
-      console.warn(`[trail] ignoring TRAIL_SECRETS_HOME="${raw}" — it must be an absolute path`);
-    }
+  if (!raw) return os.homedir();
+  if (!path.isAbsolute(raw)) {
+    throw new Error(`TRAIL_SECRETS_HOME="${raw}" is not an absolute path — refusing to fall back to the owner's token stores`);
   }
-  return os.homedir();
+  return path.resolve(raw);
 }
-let warnedRelativeSecrets = false;
+
+/**
+ * True when this module is the script node was started with — the guard
+ * around every script's `main()`.
+ *
+ * Compares REAL paths. Node realpaths the main module (import.meta.url is
+ * the checkout's scripts/x.mjs) but keeps process.argv[1] as typed, and a
+ * friend's root reaches the scripts through a `scripts -> <checkout>/scripts`
+ * symlink (gate/roots.mjs). A plain comparison is then false, main() never
+ * runs, and the process exits 0 having done nothing — which the resync
+ * reported as a finished step.
+ * @param {string} metaUrl the caller's import.meta.url
+ * @returns {boolean}
+ */
+export function isMainModule(metaUrl) {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  let started;
+  try { started = realpathSync(path.resolve(argv1)); } catch { return false; }
+  return started === realpathSync(fileURLToPath(metaUrl));
+}
+
+/**
+ * Where a run's scratch files go — the facts digest the coach and chat hand
+ * their agent, the intake's staging folder.
+ *
+ * The owner's: os.tmpdir(), as always. A friend's: `<root>/.trail/tmp`,
+ * because a friend's `claude -p` run may read only under the friend's root
+ * (web/backend-env.ts agentSpawn), and because the machine-wide tmp dir is
+ * shared with the owner and every other person on the Mac.
+ * @param {string} [root]
+ * @returns {Promise<string>} an existing directory
+ */
+export async function scratchDir(root = projectRoot()) {
+  if (!isFriendBackend()) return os.tmpdir();
+  const dir = path.join(root, ".trail", "tmp");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}

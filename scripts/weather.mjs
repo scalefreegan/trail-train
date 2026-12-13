@@ -9,23 +9,41 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
+import { secretsHome, writeJsonAtomic } from "./lib.mjs";
 
-// os.homedir(), not lib.mjs secretsHome(): forecasts are public, non-personal data, so one cache serves every backend.
-const CACHE_PATH = path.join(os.homedir(), ".cache", "trail-train", "weather.json");
+/**
+ * The cache file, per person. The weather values are public, but the KEYS
+ * are not: each is one activity's rounded start point and time window — a
+ * log of where (to ~1 km) and when someone ran. So it lives under
+ * secretsHome(): the owner's `~/.cache/trail-train/weather.json` exactly as
+ * before, and a friend's under their own secrets home, which leaves with
+ * their account. Resolved per call, like every environment read in scripts/.
+ */
+export function cachePath() {
+  return path.join(secretsHome(), ".cache", "trail-train", "weather.json");
+}
 const HOT_THRESHOLD_C = 24;   // ≥ 75°F = "heat exposure"
 
 let _cache = null;
+let _cachePath = null;
 async function loadCache() {
-  if (_cache !== null) return _cache;
-  try { _cache = JSON.parse(await fs.readFile(CACHE_PATH, "utf8")); }
-  catch { _cache = {}; }
+  const p = cachePath();
+  if (_cache !== null && _cachePath === p) return _cache;
+  _cachePath = p;
+  try { _cache = JSON.parse(await fs.readFile(p, "utf8")); }
+  catch (e) {
+    // writeJsonAtomic never leaves a torn file, so a parse failure is a hand
+    // edit or a disk problem — say so; a missing file is just a cold cache
+    if (e.code !== "ENOENT") console.warn(`[weather] ${p} is unreadable (${e.message}) — starting an empty cache`);
+    _cache = {};
+  }
   return _cache;
 }
 async function saveCache() {
-  if (_cache === null) return;
-  await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
-  await fs.writeFile(CACHE_PATH, JSON.stringify(_cache, null, 2));
+  if (_cache === null || _cachePath === null) return;
+  // Atomic: two syncs can run at once (two people, or a resync during a
+  // manual one), and a reader must never see half a file.
+  await writeJsonAtomic(_cachePath, _cache);
 }
 
 function cacheKey(lat, lng, dateUtc) {

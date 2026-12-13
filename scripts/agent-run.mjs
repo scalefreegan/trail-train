@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { agentSpawn, ASK_OWNER, isFriendBackend } from "../web/backend-env.ts";
 
 /** The CLI's structured subtype for "ran out of tool calls before answering". */
 export const MAX_TURNS_SUBTYPE = "error_max_turns";
@@ -37,8 +38,16 @@ const OVERLOAD_ERROR_RE = /overloaded_error|api.{0,20}(overloaded|unavailable|in
 export const ALLOWANCE_USED_UP = "Today's AI allowance is used up — it resets at midnight.";
 const ALLOWANCE_RE = /today's AI allowance is used up/i;
 
-/** What to tell the human when the CLI's sign-in has lapsed. */
+/** What to tell the owner when the CLI's sign-in has lapsed. */
 export const AUTH_FIX = "open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry.";
+/** ...and a friend, who reaches the app from a browser and has no terminal
+    on the Mac whose sign-in it is. */
+export const AUTH_FIX_FRIEND = `${ASK_OWNER} to sign Claude Code in again, then retry.`;
+/** The sign-in fix for whoever this backend serves. Per call, like every
+    other environment read here. */
+export function authFix() {
+  return isFriendBackend() ? AUTH_FIX_FRIEND : AUTH_FIX;
+}
 
 /**
  * Classify CLI output into an actionable sentence, or null when the text is
@@ -48,7 +57,7 @@ export const AUTH_FIX = "open a terminal, run `claude`, type `/login` and finish
  */
 export function failureHint(text) {
   if (ALLOWANCE_RE.test(text)) return ALLOWANCE_USED_UP;
-  if (AUTH_ERROR_RE.test(text)) return `Claude Code sign-in has expired — ${AUTH_FIX}`;
+  if (AUTH_ERROR_RE.test(text)) return `Claude Code sign-in has expired — ${authFix()}`;
   if (LIMIT_ERROR_RE.test(text)) {
     // the CLI phrases it "Claude AI usage limit reached|<epoch-seconds>"
     const m = text.match(/limit reached\|(\d{9,13})/i);
@@ -293,7 +302,7 @@ export function closeFailureMessage({ code, stdout, stderr }) {
       : (stderrTrim || (stdout || "").trim());
   if (detail) return `claude exited ${code}: ${detail.slice(0, 800)}`;
   if (w.isError === false) return `claude exited ${code} after producing a normal result (likely a teardown error) — retry.`;
-  return `claude exited ${code} with no error output — this is most often an expired sign-in: ${AUTH_FIX}`;
+  return `claude exited ${code} with no error output — this is most often an expired sign-in: ${authFix()}`;
 }
 
 /**
@@ -381,7 +390,10 @@ function fakeAgentReply() {
  * @param {string[]} [opts.allowedTools] e.g. ["Read"], ["WebFetch","WebSearch","Read"]
  * @param {number} [opts.maxTurns]
  * @param {number} [opts.timeoutSec] watchdog over the WHOLE exchange, retry included
- * @param {string} [opts.cwd]
+ * @param {string} [opts.cwd] the owner's run starts here; a friend's always
+ *   starts in `root` (agentSpawn)
+ * @param {string} [opts.root] the backend's project root — the one directory
+ *   a friend's run may read, and where the run is counted
  * @param {string} [opts.model]
  * @param {string} [opts.retryNudge] appended to the prompt on the max-turns retry
  * @param {number} [opts.retryMaxTurns]
@@ -395,12 +407,21 @@ export async function runClaudeJson({
   maxTurns = 16,
   timeoutSec = 300,
   cwd = process.cwd(),
+  root = projectRoot(),
   model = agentModel(),
   retryNudge = "",
   retryMaxTurns = 3,
   onNotice = () => {},
 }) {
-  await claimAgentRun();
+  // How this backend spawns the CLI: the owner's run as it always was, a
+  // friend's confined to their root (web/backend-env.ts agentSpawn — the one
+  // place that sandbox is built; the chat endpoint uses it too). Tried once
+  // before the run is counted: a friend's root that cannot be resolved is a
+  // refusal, never a wider run.
+  const sandbox = (args) => agentSpawn({ args, allowedTools, cwd, root });
+  const { droppedTools } = sandbox([]);
+  await claimAgentRun(root);
+  if (droppedTools.length) onNotice(`no ${droppedTools.join(" or ")} on this account — working from the files already on disk`);
   const canned = fakeAgentReply();
   if (canned !== null) return canned;
   return new Promise((resolve, reject) => {
@@ -433,17 +454,22 @@ export async function runClaudeJson({
     const start = (promptText, turns) => {
       stdout = "";
       stderr = "";
-      const args = [
-        "-p", promptText,
-        "--output-format", "json",
-        "--model", model,
-        "--max-turns", String(turns),
-      ];
-      for (const t of allowedTools) args.push("--allowedTools", t);
-      if (systemPrompt) args.push("--append-system-prompt", systemPrompt);
+      let spec;
+      try {
+        spec = sandbox([
+          "-p", promptText,
+          "--output-format", "json",
+          "--model", model,
+          "--max-turns", String(turns),
+          ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
+        ]);
+      } catch (e) {
+        finish(reject, e);
+        return;
+      }
       // stdin must be ignored: the default pipe stays open forever and the CLI
       // stalls 3s in -p mode waiting on it, then warns into stderr.
-      proc = spawn("claude", args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      proc = spawn("claude", spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
       proc.stdout.on("data", (d) => { stdout += d; });
       proc.stderr.on("data", (d) => { stderr += d; });
       proc.on("error", (err) => {
@@ -466,7 +492,7 @@ export async function runClaudeJson({
       retried = true;
       // The retry is a second paid run, so it is claimed like the first; a
       // refusal ends the exchange with the allowance sentence.
-      claimAgentRun().then(() => {
+      claimAgentRun(root).then(() => {
         if (settled) return; // the watchdog fired while the claim waited
         onNotice("hit the turn limit — retrying once, answering from what was already read");
         start(prompt + retryNudge, retryMaxTurns);

@@ -49,8 +49,16 @@ test("with no TRAIL_SECRETS_HOME the stores are where they have always been", as
   await withSecretsHome("   ", () => assert.equal(secretsHome(), os.homedir()));
 });
 
-test("a relative TRAIL_SECRETS_HOME is ignored, not resolved against the cwd", async () => {
-  await withSecretsHome("people/b/secrets", () => assert.equal(secretsHome(), os.homedir()));
+test("a relative TRAIL_SECRETS_HOME is refused — never resolved against the cwd, never the owner's home", async () => {
+  // A set TRAIL_SECRETS_HOME is what marks a friend's backend; falling back
+  // to os.homedir() would hand that friend's sync the OWNER's tokens.
+  for (const bad of ["people/b/secrets", "./secrets", "~/secrets"]) {
+    await withSecretsHome(bad, () => {
+      assert.throws(() => secretsHome(), /TRAIL_SECRETS_HOME=.*not an absolute path.*refusing to fall back/, bad);
+      assert.throws(() => strava.configPath(), /not an absolute path/, `${bad}: the token stores refuse too`);
+      assert.throws(() => google.tokensPath(), /not an absolute path/, bad);
+    });
+  }
 });
 
 test("an absolute TRAIL_SECRETS_HOME moves every store, resolved per call rather than at import", async () => {

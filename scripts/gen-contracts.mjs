@@ -22,6 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as contracts from "./contracts.mjs";
+import { isMainModule } from "./lib.mjs";
 
 export const CONTRACTS_TS_PATH = fileURLToPath(
   new URL("../web/src/contracts.ts", import.meta.url),
@@ -153,4 +154,4 @@ async function main() {
   console.log(`✓ wrote ${rel}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (isMainModule(import.meta.url)) await main();

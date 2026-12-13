@@ -37,7 +37,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { haversine, smoothProfile, detectClimbs, gainBetween } from "./climb-lib.mjs";
 import { getActiveRace, listRaces, loadRaceFolder, loadRaceFolderAt } from "./race-config.mjs";
 import { matchAidStations, LOW_CONFIDENCE } from "./aid-match.mjs";
@@ -826,7 +826,7 @@ async function main() {
 // Only the CLI path runs on import — buildCourse above is used by race-build.mjs,
 // and crewBaseFromPrivate by scripts/crew-base.test.mjs, so importing this file
 // must never rebuild a course or fire a few dozen OSRM requests.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

@@ -64,7 +64,7 @@ import { isBlockStale } from "./race-edit.mjs";
 import { normalizeNutrition } from "../web/src/race/nutrition-config.ts";
 import { MAX_EXPORT_BYTES, assetRefs, crewExport } from "./crew-export.mjs";
 import { buildRace } from "./race-build.mjs";
-import { projectRoot } from "./lib.mjs";
+import { isMainModule, projectRoot } from "./lib.mjs";
 import { buildCrewShell, makeProjectRoot } from "../web/tests/launch.mjs";
 
 const ROOT = projectRoot();
@@ -1423,7 +1423,7 @@ async function main() {
   process.exitCode = counts.FAIL ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.stack ?? e}`);
     process.exit(1);

@@ -28,7 +28,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { loadRaceFolder, raceDir, readActivePointer, setActivePointer } from "./race-config.mjs";
 import { raceLocalParts } from "./clock.mjs";
 import { fetchActivityStreams } from "./sync-streams.mjs";
@@ -372,7 +372,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.message}`);
     process.exit(1);
