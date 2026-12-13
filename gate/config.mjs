@@ -6,10 +6,14 @@
 //
 // The file is re-read whenever it changes on disk (checked at most every
 // RELOAD_EVERY_MS), so removing a person from `users` locks them out on their
-// very next request without a restart. A reload that fails validation keeps
-// the last good config and logs why: the gate refusing every request because
-// of a stray comma would be worse, and the owner sees the error in the
-// gate's own output.
+// very next request without a restart — and `onChange` tells the gate at
+// once, so it can also close what that person already has open and restart
+// any backend whose settings moved (app.mjs, `reconcile`). The gate polls
+// `get()` every second too, so none of that waits for somebody's request.
+//
+// A reload that fails validation keeps the last good config and logs why:
+// the gate refusing every request because of a stray comma would be worse,
+// and the owner sees the error in the gate's own output.
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -170,9 +174,16 @@ export function watchConfig(file, { log = (m) => console.error(m), clock = Date.
   let loaded = stamp(fs.statSync(file))
   let checkedAt = clock()
   let lastBad = null
+  /** @type {Set<(prev: any, next: any) => void>} */
+  const listeners = new Set()
 
   return {
     file,
+    /** Call `fn(prev, next)` after every reload that took. Returns an unsubscribe. */
+    onChange(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
     get() {
       const now = clock()
       if (now - checkedAt < RELOAD_EVERY_MS) return current
@@ -185,6 +196,7 @@ export function watchConfig(file, { log = (m) => console.error(m), clock = Date.
       }
       const seen = stamp(st)
       if (seen === loaded) return current
+      const prev = current
       try {
         current = readConfigFile(file)
         loaded = seen
@@ -194,6 +206,10 @@ export function watchConfig(file, { log = (m) => console.error(m), clock = Date.
         // Logged once per bad edit, not once per request.
         if (lastBad !== seen) log(`[gate] ${e.message}\n[gate] keeping the last good config until the file is fixed`)
         lastBad = seen
+        return current
+      }
+      for (const fn of listeners) {
+        try { fn(prev, current) } catch (e) { log(`[gate] after reloading ${file}: ${e.stack ?? e.message}`) }
       }
       return current
     },

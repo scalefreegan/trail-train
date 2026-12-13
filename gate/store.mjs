@@ -105,6 +105,23 @@ export async function openStore(home, { clock = Date.now } = {}) {
 
     userBySub: (sub) => users.get(sub) ?? null,
 
+    /** The account with registry id `id` (a backend's key), with its sub, or null. */
+    userById(id) {
+      for (const [sub, u] of users) if (u.id === id) return { sub, user: u }
+      return null
+    },
+
+    /** Every account, as `{ sub, user }`. */
+    allUsers: () => [...users].map(([sub, user]) => ({ sub, user })),
+
+    /** Whether a cookie token still names a live session — without sliding
+     *  it or writing anything (the gate re-checks open connections with it). */
+    sessionAlive(token) {
+      if (typeof token !== 'string' || !TOKEN.test(token)) return false
+      const s = sessions.get(sha256(token))
+      return !!s && s.expiresAt > clock()
+    },
+
     /** The account for a verified Google identity, created on first sign-in.
      *  Returns `{ user, created }`. */
     async upsertUser({ sub, email }) {

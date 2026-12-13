@@ -40,8 +40,9 @@ export function request(port, { method = 'GET', path: p = '/', headers = {}, bod
 
 /**
  * A stand-in for one person's Vite: echoes what it was sent as JSON, streams
- * on /stream, and on a WebSocket upgrade answers 101 and then echoes every
- * byte back — enough to prove the tunnel carries both directions.
+ * on /stream, holds a stream open forever on /hold (a coach run, an SSE
+ * resync), and on a WebSocket upgrade answers 101 and then echoes every byte
+ * back — enough to prove the tunnel carries both directions.
  */
 export async function fakeBackend(t) {
   const seen = []
@@ -51,6 +52,11 @@ export async function fakeBackend(t) {
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8')
       seen.push({ method: req.method, url: req.url, headers: req.headers, body })
+      if (req.url === '/hold') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: open\n\n')
+        return
+      }
       if (req.url === '/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'set-cookie': 'app=1; Path=/' })
         res.write('data: one\n\n')
@@ -92,10 +98,11 @@ export function stubSupervisor(port, { ready = true } = {}) {
     ready,
     ensure(spec) {
       specs.push(spec)
-      if (!backends.has(spec.key)) backends.set(spec.key, { key: spec.key, port, failures: 0, get state() { return this._s.ready ? 'ready' : 'starting' }, _s: this })
+      if (!backends.has(spec.key)) backends.set(spec.key, { key: spec.key, spec, port, failures: 0, get state() { return this._s.ready ? 'ready' : 'starting' }, _s: this })
       return backends.get(spec.key)
     },
     get(key) { return backends.get(key) ?? null },
+    keys: () => [...backends.keys()],
     async waitReady() { return this.ready },
     async stop(key) { backends.delete(key); this.stopped.push(key) },
     async stopAll() { backends.clear() },
@@ -195,17 +202,19 @@ export async function startGate(t, { config = {}, ready = true, throttle, fetch 
 
   return {
     home, port, local, file, backend, google, store, supervisor, logs, call, signIn, hostHeader, ownerHome, connector,
-    clock,
+    clock, gate,
     /** Move the config watcher's clock on, so the next request re-stats gate.json. */
     tick(ms = 1000) { now += ms },
     /** Edit gate.json as the owner would. The mtime is pushed a whole
      *  second further each time: two edits inside one millisecond would
-     *  otherwise share an mtime, and the second would look like no edit. */
-    rewriteConfig(overrides) {
+     *  otherwise share an mtime, and the second would look like no edit.
+     *  `tick: false` leaves the watcher's clock alone, so the edit is only
+     *  noticed after a later `tick()`. */
+    rewriteConfig(overrides, { tick = true } = {}) {
       writeGateJson(home, { origins: [local, TAILNET], ...overrides })
       const later = new Date(Date.now() + 5000 + ++edits * 1000)
       fs.utimesSync(file, later, later)
-      now += 1000
+      if (tick) now += 1000
     },
   }
 }

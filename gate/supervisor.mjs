@@ -260,6 +260,8 @@ export function createSupervisor({
   function view(b) {
     return {
       key: b.key,
+      /** What it was started with (the gate compares it after a gate.json edit). */
+      spec: b.spec,
       get state() { return b.state },
       get port() { return b.port },
       get pid() { return b.proc?.pid ?? null },

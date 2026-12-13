@@ -118,6 +118,10 @@ async function main() {
 
   gate.startOwner()
   setInterval(() => store.prune().catch(() => {}), 3600_000).unref()
+  // An edit to gate.json (somebody taken off the list, an allowance changed)
+  // and a session running out take effect within a second, not at somebody's
+  // next request.
+  setInterval(() => gate.sweep().catch((e) => console.error(`[gate] sweep: ${e.message}`)), 1000).unref()
 }
 
 main().catch((e) => {
