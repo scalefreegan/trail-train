@@ -87,6 +87,83 @@ const VITE_CACHE_DIR = (() => {
   if (warning) console.warn(warning)
   return dir
 })()
+
+/* What a friend's backend may serve as static files and modules.
+ *
+ * Every backend's Vite root is the checkout's web/ (gate/supervisor.mjs
+ * starts them there), and on a friend's backend publicDir moves to the
+ * friend's root. The checkout's own web/public — the OWNER's snapshots:
+ * strava.json, oura.json, coach.json, crew-base.json, … — is then an
+ * ordinary folder under the root, which Vite would serve at /public/… and
+ * through /@fs/. So a friend's backend gets an allowlist instead of Vite's
+ * default (the whole workspace): the two HTML entries, the app source, the
+ * dependencies and its own dep cache. The friend's own snapshots still serve
+ * at /strava.json etc. — the public dir is served outside these checks.
+ *
+ * The deny list keeps Vite's defaults and names the owner's data on top, so
+ * it holds even if the allowlist ever widens. friendStaticGuard() below is a
+ * third, independent layer in front of Vite. Owner and ungated: Vite's
+ * defaults, exactly as before. */
+const CHECKOUT = path.resolve(__dirname, '..')
+const realOrSelf = (p: string): string => {
+  try { return fs.realpathSync(p) } catch { return p }
+}
+/** Owner data in the checkout no friend may be served. */
+const OWNER_DATA = [
+  path.join(__dirname, 'public'),
+  path.join(CHECKOUT, 'config'),
+  path.join(CHECKOUT, 'races'),
+  path.join(CHECKOUT, '.trail'),
+]
+const FRIEND_FS = {
+  strict: true,
+  allow: [
+    path.join(__dirname, 'index.html'),
+    path.join(__dirname, 'crew.html'),
+    realOrSelf(path.join(__dirname, 'src')),
+    realOrSelf(path.join(__dirname, 'node_modules')),
+    ...(VITE_CACHE_DIR ? [VITE_CACHE_DIR] : []),
+  ],
+  deny: [
+    // Vite 8's defaults (setting deny replaces them)
+    '.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
+    ...OWNER_DATA.flatMap((d) => [d, `${d}/**`]),
+    path.join(CHECKOUT, '.env*'),
+  ],
+}
+
+/** True when `p` is `dir` or inside it, both taken as plain absolute paths. */
+const isInside = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + path.sep)
+
+/* First middleware on a friend's backend, ahead of everything Vite adds: a
+   request whose path names the owner's data — however it is spelled — is a
+   404 before Vite resolves it, and so is a path with a `..` segment (no page
+   of the app asks for one; through the root's `web/src` symlink, `src/..` is
+   the checkout's web/, not the friend's). Also closes Vite's
+   /__open-in-editor, which would open any file named in its query in an
+   editor on the owner's Mac. Not registered at all for the owner. */
+function friendStaticGuard(): Plugin {
+  return {
+    name: 'trail-train-friend-static-guard',
+    apply: 'serve',
+    configureServer(server) {
+      if (!FRIEND) return
+      const owner = OWNER_DATA.flatMap((d) => [d, realOrSelf(d)])
+      server.middlewares.use((req, res, next) => {
+        const notFound = () => { res.statusCode = 404; res.end('not found') }
+        let p: string
+        try { p = decodeURIComponent((req.url ?? '/').split(/[?#]/)[0]) } catch { notFound(); return }
+        if (/(^|[/\\])\.\.([/\\]|$)/.test(p) || p.includes('\\') || p.includes('\0')) { notFound(); return }
+        const clean = path.posix.normalize(p)
+        if (clean === '/__open-in-editor' || clean.startsWith('/__open-in-editor/')) { notFound(); return }
+        const fsPath = clean.startsWith('/@fs/') ? clean.slice('/@fs'.length) : path.join(__dirname, clean)
+        if (owner.some((d) => isInside(fsPath, d)) || /^\.env/.test(path.basename(fsPath))) { notFound(); return }
+        next()
+      })
+    },
+  }
+}
+
 /* window.__TRAIL_GATED__ — set in the served page when this backend runs
    behind the gate (TRAIL_GATED=1), so the app knows before its first fetch
    that it must not print terminal instructions. Nothing at all otherwise,
@@ -3592,7 +3669,9 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
-  plugins: [gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  // friendStaticGuard is FIRST: on a friend's backend it has to see every
+  // request before any other middleware, Vite's own included (see its note).
+  plugins: [friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a
@@ -3634,6 +3713,9 @@ export default defineConfig({
     // the ones TRAIL_ALLOWED_ORIGINS already named get it. Omitted entirely
     // when the list is empty so the default config is byte-identical.
     ...(ALLOWED_HOSTS.size > 0 ? { allowedHosts: [...ALLOWED_HOSTS] } : {}),
+    // A friend's backend serves only the app, never the checkout's data
+    // (FRIEND_FS above). Omitted for everyone else: Vite's defaults.
+    ...(FRIEND ? { fs: FRIEND_FS } : {}),
   },
   preview: { port: PORT, strictPort: true },
 })
