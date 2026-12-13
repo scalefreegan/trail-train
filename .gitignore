@@ -85,6 +85,11 @@ config/goals.json
 # example with generic placeholders; copy it to profile.json and personalize.
 config/profile.json
 
+# Per-root runtime state the app keeps for itself — today the daily AI-run
+# counter (scripts/agent-run.mjs claimAgentRun, TRAIL_AGENT_DAILY_CAP) and its
+# lockfile. Machine-local bookkeeping, never content.
+.trail/
+
 # Defense-in-depth: never let a stray in-repo backup folder leak snapshots.
 backups/
 trail-train-backups/

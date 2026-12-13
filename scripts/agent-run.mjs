@@ -7,10 +7,14 @@
 // place that knows what a blown session limit, an expired sign-in or an
 // exhausted turn budget looks like, and what to tell the human about it.
 //
-// No I/O beyond the subprocess: the callers own their prompts and their files.
+// No I/O beyond the subprocess and the daily-cap counter (claimAgentRun): the
+// callers own their prompts and their files.
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { projectRoot, writeJsonAtomic } from "./lib.mjs";
 
 /** The CLI's structured subtype for "ran out of tool calls before answering". */
 export const MAX_TURNS_SUBTYPE = "error_max_turns";
@@ -27,6 +31,12 @@ const LIMIT_ERROR_RE = /usage limit reached|session limit|hit your .{0,20}limit|
 // require the error-token or api-context form.
 const OVERLOAD_ERROR_RE = /overloaded_error|api.{0,20}(overloaded|unavailable|internal server error)/i;
 
+/** What a run refused by TRAIL_AGENT_DAILY_CAP says (claimAgentRun below). It
+    is this app's own sentence, not the CLI's, so the classifier passes it
+    through as written and treats it like a usage limit: terminal, no retry. */
+export const ALLOWANCE_USED_UP = "Today's AI allowance is used up — it resets at midnight.";
+const ALLOWANCE_RE = /today's AI allowance is used up/i;
+
 /** What to tell the human when the CLI's sign-in has lapsed. */
 export const AUTH_FIX = "open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry.";
 
@@ -37,6 +47,7 @@ export const AUTH_FIX = "open a terminal, run `claude`, type `/login` and finish
  * @returns {string|null}
  */
 export function failureHint(text) {
+  if (ALLOWANCE_RE.test(text)) return ALLOWANCE_USED_UP;
   if (AUTH_ERROR_RE.test(text)) return `Claude Code sign-in has expired — ${AUTH_FIX}`;
   if (LIMIT_ERROR_RE.test(text)) {
     // the CLI phrases it "Claude AI usage limit reached|<epoch-seconds>"
@@ -54,7 +65,140 @@ export function failureHint(text) {
  * @param {string} text
  */
 export function isTerminalFailure(text) {
-  return AUTH_ERROR_RE.test(text) || LIMIT_ERROR_RE.test(text);
+  return ALLOWANCE_RE.test(text) || AUTH_ERROR_RE.test(text) || LIMIT_ERROR_RE.test(text);
+}
+
+/**
+ * TRAIL_AGENT_DAILY_CAP: the most `claude` spawns this root may make per
+ * local calendar day, or null for no cap (unset or blank — the owner's
+ * backend, and every ungated run). The accounts gate sets it per person
+ * (docs/PRD-accounts.md, "Daily cap on paid runs").
+ *
+ * Read per call, like projectRoot(). Anything but a whole number throws
+ * rather than falling back: the cap exists to bound spend on the owner's
+ * account, and a typo that quietly meant "unlimited" would defeat it.
+ * @returns {number|null}
+ */
+export function agentDailyCap() {
+  const raw = (process.env.TRAIL_AGENT_DAILY_CAP ?? "").trim();
+  if (!raw) return null;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`TRAIL_AGENT_DAILY_CAP="${raw}" is not a whole number — no AI runs until it is fixed`);
+  }
+  return Number(raw);
+}
+
+/** The counter: `{ "date": "YYYY-MM-DD", "count": n }`, local date. */
+export const usagePath = (root) => path.join(root, ".trail", "agent-usage.json");
+
+/** A claim holds the lock for one small read and one small write, so a lock
+    this old was left by a claimer that died mid-claim. */
+const LOCK_STALE_MS = 10_000;
+/** How long a claim waits for another claimer before giving up. Longer than
+    LOCK_STALE_MS, so a dead claimer's lock is always broken first. */
+const LOCK_WAIT_MS = 15_000;
+
+const localDate = (d = new Date()) => {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code === "EPERM"; } // exists, just not ours to signal
+}
+
+/**
+ * Remove `lockPath` if its holder is gone (a dead pid, or held for longer
+ * than any live claim takes). True when the caller should try again at once.
+ *
+ * The lock is moved aside before it is deleted, and deleted only when what
+ * was moved is still what was judged stale: between the read and the rename
+ * its holder may have released it and a live claimer re-taken it, and
+ * deleting THAT lock would let two claimers count at once. A live lock moved
+ * by mistake is linked back (link fails rather than overwrites if the slot
+ * was taken again meanwhile).
+ */
+async function breakIfStale(lockPath) {
+  let held, st;
+  try { [held, st] = await Promise.all([fs.readFile(lockPath, "utf8"), fs.stat(lockPath)]); }
+  catch (e) { return e.code === "ENOENT"; } // released meanwhile
+  const pid = Number(held.split(".")[0]);
+  const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
+  if (!dead && Date.now() - st.mtimeMs < LOCK_STALE_MS) return false;
+  const aside = `${lockPath}.stale.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
+  try { await fs.rename(lockPath, aside); }
+  catch (e) { return e.code === "ENOENT"; } // another claimer broke it first
+  const moved = await fs.readFile(aside, "utf8").catch(() => null);
+  if (moved !== held) await fs.link(aside, lockPath).catch(() => {});
+  await fs.rm(aside, { force: true });
+  return moved === held;
+}
+
+/** Run `fn` holding an exclusive lockfile — safe across processes: the dev
+    server and the scripts it spawns (coach.mjs) both claim. */
+async function withLock(lockPath, fn) {
+  const token = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await fs.writeFile(lockPath, token, { flag: "wx" });
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+    if (await breakIfStale(lockPath)) continue;
+    if (Date.now() > deadline) {
+      throw new Error(`could not check today's AI allowance — ${lockPath} stayed locked for ${LOCK_WAIT_MS / 1000}s`);
+    }
+    await new Promise((r) => setTimeout(r, 10 + Math.random() * 20));
+  }
+  try {
+    return await fn();
+  } finally {
+    // Only our own: if ours was broken as stale, the file is someone else's.
+    const now = await fs.readFile(lockPath, "utf8").catch(() => null);
+    if (now === token) await fs.rm(lockPath, { force: true });
+  }
+}
+
+/**
+ * Count one `claude` run against TRAIL_AGENT_DAILY_CAP, or refuse it. Called
+ * before EVERY spawn — runClaudeJson below (its max-turns retry included) and
+ * the chat endpoint's own spawn in web/vite.config.ts — and before the
+ * TRAIL_FAKE_AGENT short-circuit too, so the cap is testable without spend.
+ *
+ * With no cap this does nothing at all, and writes nothing. With one, the
+ * counter at `<root>/.trail/agent-usage.json` is read and bumped under an
+ * exclusive lock; a counter from an earlier day counts as zero, so the
+ * allowance resets at local midnight. A run that would go over is refused
+ * before anything is spawned, with ALLOWANCE_USED_UP, and is not counted.
+ *
+ * @param {string} [root] the backend's project root
+ * @returns {Promise<{date: string, count: number, cap: number}|null>} today's
+ *   count including this run, or null when uncapped
+ * @throws {Error} ALLOWANCE_USED_UP when today's runs are spent; a config
+ *   error when the cap is malformed (see agentDailyCap)
+ */
+export async function claimAgentRun(root = projectRoot()) {
+  const cap = agentDailyCap();
+  if (cap === null) return null;
+  const file = usagePath(root);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  return withLock(`${file}.lock`, async () => {
+    const date = localDate();
+    let count = 0;
+    try {
+      const u = JSON.parse(await fs.readFile(file, "utf8"));
+      if (u?.date === date && Number.isInteger(u.count) && u.count >= 0) count = u.count;
+    } catch (e) {
+      // writeJsonAtomic never leaves a torn file, so this is a hand edit
+      if (e.code !== "ENOENT") console.warn(`[agent] ${file} is unreadable (${e.message}) — counting today from zero`);
+    }
+    if (count >= cap) throw new Error(ALLOWANCE_USED_UP);
+    await writeJsonAtomic(file, { date, count: count + 1 });
+    return { date, count: count + 1, cap };
+  });
 }
 
 /**
@@ -190,7 +334,8 @@ function fakeAgentReply() {
  * double). Every other failure rejects with a classified message.
  *
  * `TRAIL_FAKE_AGENT=<file>` short-circuits the whole thing — see
- * fakeAgentReply above.
+ * fakeAgentReply above — but only after the run is claimed against
+ * TRAIL_AGENT_DAILY_CAP (claimAgentRun), like every real spawn.
  *
  * @param {object} opts
  * @param {string} opts.prompt
@@ -205,7 +350,7 @@ function fakeAgentReply() {
  * @param {(msg: string) => void} [opts.onNotice] progress/notice sink
  * @returns {Promise<{text: string, wrapper: ReturnType<typeof parseWrapper>, retried: boolean, elapsedMs: number}>}
  */
-export function runClaudeJson({
+export async function runClaudeJson({
   prompt,
   systemPrompt = "",
   allowedTools = [],
@@ -217,6 +362,7 @@ export function runClaudeJson({
   retryMaxTurns = 3,
   onNotice = () => {},
 }) {
+  await claimAgentRun();
   const canned = fakeAgentReply();
   if (canned !== null) return canned;
   return new Promise((resolve, reject) => {
@@ -280,8 +426,13 @@ export function runClaudeJson({
         return false;
       }
       retried = true;
-      onNotice("hit the turn limit — retrying once, answering from what was already read");
-      start(prompt + retryNudge, retryMaxTurns);
+      // The retry is a second paid run, so it is claimed like the first; a
+      // refusal ends the exchange with the allowance sentence.
+      claimAgentRun().then(() => {
+        if (settled) return; // the watchdog fired while the claim waited
+        onNotice("hit the turn limit — retrying once, answering from what was already read");
+        start(prompt + retryNudge, retryMaxTurns);
+      }, (e) => finish(reject, e));
       return true;
     };
 

@@ -455,6 +455,28 @@ async function loadFailureHint(projectRoot: string): Promise<FailureHint> {
   }
 }
 
+/* TRAIL_AGENT_DAILY_CAP (docs/PRD-accounts.md): chat spawns `claude` itself
+   rather than through runClaudeJson, so it counts its runs through the same
+   claimAgentRun in scripts/agent-run.mjs — one counter for the readout, the
+   race agents and chat. Unlike the classifier above, losing this module must
+   not degrade quietly: with a cap set, a run that cannot be counted is
+   refused rather than spent. */
+type ClaimAgentRun = (root: string) => Promise<unknown>
+async function loadClaimAgentRun(projectRoot: string): Promise<ClaimAgentRun> {
+  try {
+    const m = await import(path.join(projectRoot, 'scripts/agent-run.mjs')) as { claimAgentRun: ClaimAgentRun }
+    return m.claimAgentRun
+  } catch (e) {
+    const why = (e as Error).message
+    console.error(`[chat] scripts/agent-run.mjs failed to load — the daily AI allowance cannot be counted: ${why}`)
+    return async () => {
+      if ((process.env.TRAIL_AGENT_DAILY_CAP ?? '').trim()) {
+        throw new Error(`could not check today's AI allowance — scripts/agent-run.mjs failed to load: ${why}`)
+      }
+    }
+  }
+}
+
 /* The coach's system prompt and the model it runs on live in
    scripts/coach-prompt.mjs, shared with the resync readout (scripts/coach.mjs)
    so the two cannot describe the athlete's race differently or spawn different
@@ -587,6 +609,7 @@ function chatApi(): Plugin {
         // loaded before the spawn so the close handlers below can classify
         // synchronously
         const failureHint = await loadFailureHint(projectRoot)
+        const claimAgentRun = await loadClaimAgentRun(projectRoot)
 
         // SSE start
         res.writeHead(200, {
@@ -717,6 +740,26 @@ function chatApi(): Plugin {
           cleanup()
         })
 
+        // One run against TRAIL_AGENT_DAILY_CAP, claimed before every spawn —
+        // the max-turns retry and the TRAIL_FAKE_AGENT reply included. False
+        // means do not spawn: either today's allowance is spent (said on the
+        // stream, which is then closed, like a usage limit) or the request
+        // ended while the claim waited on the counter's lock.
+        const claimRun = async (): Promise<boolean> => {
+          try {
+            await claimAgentRun(projectRoot)
+          } catch (e) {
+            const message = failureHint((e as Error).message) ?? (e as Error).message
+            console.warn(`[chat] not spawning claude: ${message}`)
+            send('error', { message })
+            send('done', { ok: false })
+            cleanup()
+            if (!res.writableEnded) res.end()
+            return false
+          }
+          return !cleanedUp && !res.writableEnded
+        }
+
         function onProcError(err: Error) {
           const msg = (err as NodeJS.ErrnoException).code === 'ENOENT'
             ? '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server'
@@ -755,9 +798,13 @@ function chatApi(): Plugin {
             return false
           }
           retried = true
-          console.warn('[chat] hit the turn limit — retrying once, no-tools')
-          send('notice', { message: 'took too long gathering data — answering from what was read' })
-          startAttempt(prompt + RETRY_NUDGE, 3)
+          // the retry is a second paid run, claimed like the first
+          void claimRun().then((ok) => {
+            if (!ok) return
+            console.warn('[chat] hit the turn limit — retrying once, no-tools')
+            send('notice', { message: 'took too long gathering data — answering from what was read' })
+            startAttempt(prompt + RETRY_NUDGE, 3)
+          })
           return true
         }
 
@@ -966,7 +1013,11 @@ function chatApi(): Plugin {
            Read per request and synchronously, like the seam it mirrors: a
            test that wants a different reply between turns only has to rewrite
            the file. An unreadable file is an error on the stream, never a
-           quiet fall-through to a real spawn. */
+           quiet fall-through to a real spawn.
+
+           The run is claimed against the daily cap first, either way, so the
+           cap is testable without spend. */
+        if (!(await claimRun())) return
         const fakeAgentFile = (process.env.TRAIL_FAKE_AGENT || '').trim()
         if (fakeAgentFile) {
           let canned: string

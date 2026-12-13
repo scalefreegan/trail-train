@@ -149,6 +149,11 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
     cwd: ROOT,
     model: MODEL,
     allowedTools: ["Read"],
+  }).catch(async (e) => {
+    // The facts digest is this run's scratch: a run that never produced a
+    // readout — refused by the daily cap, or failed — must not leave it behind.
+    await fs.unlink(factsPath).catch(() => {});
+    throw e;
   });
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const numTurns = wrapper.numTurns;
