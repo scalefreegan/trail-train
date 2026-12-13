@@ -109,6 +109,7 @@ Every screen opens on its answer in one sentence. The numbers, the reasoning and
 </table>
 
 - **Local and personal.** Runs on your laptop; your Strava and Oura snapshots and OAuth tokens never enter git.
+- **Shareable, privately.** An optional Google sign-in gate gives a few invited runners their own account and data on your Mac, reached over your tailnet ([Sharing it](#sharing-it-accounts-and-google-sign-in)).
 - **A race is a folder.** Everything race-specific (name, date, aid chart, cutoffs, climbs, crew rules, fueling, colour theme) lives in `races/<slug>/`. Switch races from the top bar and the whole app follows.
 - **Generic mode.** With no active race the race panels hide and training is driven by `config/goals.json` (event class, horizon, phase, volume band) instead of a fixed countdown. Finished races are archived in place and stay readable.
 - **Live data.** Strava, Oura and Google Calendar sync, with a one-click resync that streams progress.
@@ -733,8 +734,10 @@ TRAIL_ALLOWED_ORIGINS=http://192.168.1.42:38100 npx vite --host
 ```
 
 Unset — the default — nothing changes and the server stays loopback-only.
-Only do this on a network you trust: there is still no auth, so anyone on
-that Wi-Fi who knows the port can drive the dashboard. A reload with the
+Only do this on a network you trust: this way there is no sign-in, so anyone
+on that Wi-Fi who knows the port can drive the dashboard. Sign-in comes with
+the accounts gate ([Sharing it](#sharing-it-accounts-and-google-sign-in)),
+which is reached over the tailnet, not the LAN. A reload with the
 laptop asleep or out of range falls back to the last race payload and
 course profile this phone loaded, labelled as such; that cache is
 `localStorage`, **not** a service worker, so the *first* load of the day
@@ -760,9 +763,11 @@ TRAIL_TAILNET_ORIGINS=https://<mac>.<tailnet>.ts.net:38100
 ```
 
 Same rules as `TRAIL_ALLOWED_ORIGINS`: comma-separated exact origins, no
-wildcard, read at startup. There is still no auth, so every device on your
-tailnet can drive the dashboard; do not use `tailscale funnel`, which would
-put it on the public internet.
+wildcard, read at startup. This way there is no sign-in, so every device on
+your tailnet can drive the dashboard. For Google sign-in and an account per
+person, put the gate in front instead
+([Sharing it](#sharing-it-accounts-and-google-sign-in)). Either way, do not
+use `tailscale funnel`, which would put it on the public internet.
 
 ### Live tracking and the manual checkpoint
 
@@ -836,6 +841,180 @@ file; `scripts/crew-export.mjs` injects the race's data into its
 `scripts/check-races.mjs` re-exports a fixture race on every run and fails if
 the document references *anything* outside itself.
 
+## Sharing it: accounts and Google sign-in
+
+Trail Train can be shared with a few other runners, each with their own
+data, while it keeps running on your Mac. It is off until you write its
+config. Without `~/.trail-train/gate.json`, `npm run dev` and Trail
+Train.app behave exactly as described above.
+
+What turning it on does (the design is in
+[`docs/PRD-accounts.md`](docs/PRD-accounts.md)):
+
+- **A gate sits in front.** `gate/` takes port 38100 and signs people in
+  with Google. Everything else is passed through to that person's own copy
+  of the app: one Vite process each, started on first use and stopped with
+  the gate.
+- **One app and one data folder per person.** A friend's races, profile,
+  snapshots and plan live in `~/.trail-train/users/<id>/root/`. Their
+  Strava, Oura and Google Calendar tokens live in
+  `~/.trail-train/users/<id>/secrets/`, and they connect those from the
+  browser with **Connect** buttons. Their code is your checkout's (the
+  folder symlinks to it), so they always run what you run.
+- **Your data doesn't move.** Your app still runs against this checkout and
+  your machine-level tokens in `~/.config/`, now on port 38110 behind the
+  gate. You sign in too, on localhost included.
+- **Invite-only.** Only the emails in `gate.json` get in. Anyone else who
+  signs in with Google is told to ask you for access.
+- **Tailnet-only.** Friends reach it through Tailscale machine sharing and
+  `tailscale serve`. Nothing is exposed to the public internet. Never use
+  `tailscale funnel` for this.
+- **A daily AI allowance.** Coach, chat, intake and plan runs all spend
+  *your* Claude account (`claude -p`). Each invited person gets a few runs a
+  day (`defaultDailyAgentRuns`, 10 unless you change it), counted per
+  `claude` start, retries included. Past that the app says "Today's AI
+  allowance is used up — it resets at midnight." Your own runs are
+  uncapped.
+
+### Setting it up
+
+**1. Install the gate.** It has its own `package.json`. Node 22.18 or
+newer is required:
+
+```bash
+cd gate && npm ci      # web/ needs its usual `npm ci` too
+```
+
+**2. Write `~/.trail-train/gate.json`.** The gate creates the folder (mode
+700) on first start, and if the file is missing it refuses to start and
+prints a template. Fill it in like this (mode 600 is plenty):
+
+```json
+{
+  "googleClientId": "<client-id>.apps.googleusercontent.com",
+  "owner": "<you>@gmail.com",
+  "origins": ["http://localhost:38100", "https://<mac>.<tailnet>.ts.net"],
+  "defaultDailyAgentRuns": 10,
+  "users": [
+    { "email": "<friend>@gmail.com" },
+    { "email": "<another-friend>@gmail.com", "dailyAgentRuns": 5 }
+  ],
+  "port": 38100,
+  "ownerPort": 38110
+}
+```
+
+- `googleClientId`: the Web client from step 3. Sign-in only verifies the
+  ID token against Google's public keys, so no client secret goes here.
+- `owner`: your Google address. It is always allowed, maps to this checkout,
+  and has no cap.
+- `origins`: every exact URL the app is opened at. Keep
+  `http://localhost:38100`, which Trail Train.app opens and health-checks.
+  The gate refuses any host not listed here.
+- `users`: the invited people. `dailyAgentRuns` overrides the default for
+  one person, and `0` turns their AI runs off.
+- `port` / `ownerPort`: leave these at the defaults shown (and you can
+  leave them out). The Mac app expects 38100.
+
+The gate checks the file strictly and lists every problem at once. Once it
+is running, it picks up an edit on the next request, with no restart. If an
+edit doesn't pass the check, the gate keeps the last good version and logs
+why.
+
+**3. Google Cloud.** Use a client of type *Web application* in your
+project. The one you made for Calendar works and keeps everything in one
+place.
+
+- **Authorized JavaScript origins:** `http://localhost`,
+  `http://localhost:38100` and `https://<mac>.<tailnet>.ts.net`. Google
+  wants both localhost entries for a localhost port.
+- **Sign-in needs no redirect URI.** The Google button returns the ID token
+  to the page.
+- **Calendar from the browser:** under *Authorized redirect URIs*, add
+  `https://<mac>.<tailnet>.ts.net/__gate/connect/google/callback`. Add it on
+  the client in `~/.config/google/config.json`, because the gate's Connect
+  flows use your app credentials.
+- **Test users:** while the consent screen's publishing status is
+  *Testing*, add each friend under *Audience → Test users*, or Google turns
+  them away. As with yours, their Calendar grant then lapses every 7 days.
+
+**4. Strava.** Friends authorize your Strava API app
+(<https://www.strava.com/settings/api>):
+
+- Set **Authorization Callback Domain** to `<mac>.<tailnet>.ts.net`.
+  `localhost` is always allowed besides it, so your own
+  `strava-mcp` / CLI authorization keeps working.
+- A new app has an athlete capacity of 1 ("Single Player Mode"). Upgrade it
+  to 10 from the API Settings dashboard. Going past 10 means submitting the
+  app for Strava's review, and no further athlete can connect until it's
+  reviewed.
+
+**5. Oura.** In your app at
+<https://cloud.ouraring.com/oauth/applications>, add the redirect URI
+`https://<mac>.<tailnet>.ts.net/__gate/connect/oura/callback` next to the
+existing localhost one.
+
+**6. Tailscale.** Serve the gate to your tailnet over HTTPS. It stays on
+loopback, and `tailscale serve` terminates TLS and proxies to it:
+
+```bash
+tailscale serve --bg http://localhost:38100     # → https://<mac>.<tailnet>.ts.net
+tailscale serve status                          # the exact origin to put in gate.json
+```
+
+Then share the Mac with each friend from the
+[Machines](https://console.tailscale.com/admin/machines) page of the admin
+console (**Share…**). They need their own Tailscale account, and they reach
+the Mac only by its full name, `<mac>.<tailnet>.ts.net`. If you already
+serve the plain dashboard on `--https=38100` (see [On your tailnet](#on-your-tailnet)),
+that origin, `https://<mac>.<tailnet>.ts.net:38100`, works too. Whichever
+you use, list it in `origins` and in the Google, Strava and Oura settings
+exactly as `tailscale serve status` prints it. The gate passes `origins` to
+every app it starts, so `TRAIL_TAILNET_ORIGINS` isn't needed behind it.
+
+**7. Start it.** Quit and reopen Trail Train.app. With `gate.json` present
+it runs the gate instead of vite (see [`macos/README.md`](macos/README.md)).
+Or, from the repo root:
+
+```bash
+node gate/server.mjs        # not `npm start`, so a TERM reaches the gate itself
+curl http://localhost:38100/__gate/health    # → Trail Train gate: ok
+```
+
+Open <http://localhost:38100>, sign in with your own Google account, and
+your dashboard is where it was. The gate's own output is in
+`~/Library/Logs/TrailTrain.log` (or the terminal), and each person's app
+logs to `~/.trail-train/logs/<id>.log`, yours to `owner.log`.
+
+### Inviting someone
+
+1. Add `{ "email": "<friend>@gmail.com" }` to `users` in `gate.json`. The
+   gate picks it up without a restart.
+2. Share the Mac with them on Tailscale (step 6). While the consent screen
+   is in Testing, also add them as a Google test user (step 3).
+3. Send them `https://<mac>.<tailnet>.ts.net`. Their first sign-in creates
+   their account and folder, and the app's setup wizard takes it from
+   there. Settings → Connections has the Strava, Oura and Calendar
+   **Connect** buttons.
+
+An account belongs to a Google identity, not to an address. If they later
+change the address on that Google account, update `gate.json` to match.
+
+### Removing someone
+
+Take their entry out of `users`. That is immediate: their next request
+fails, every session they have on every device ends, and their app process
+is stopped. Then revoke the Tailscale share, and remove them as a Google
+test user if you added one.
+
+Their data stays in `~/.trail-train/users/<id>/` (their id is next to their
+email in `~/.trail-train/users.json`), so adding them back restores
+everything. To delete it for good, quit the app (or stop the gate) first,
+since the gate keeps `users.json` in memory while it runs. Then delete
+`users/<id>/`, `logs/<id>.log` and their entry in `users.json`. Deleting
+their tokens here doesn't revoke what they granted. They can do that from
+Strava's, Oura's and Google's own account settings.
+
 ## Safety & backups
 
 Anything that's *not* in git lives only on your laptop and would be lost if it
@@ -857,10 +1036,22 @@ npm run restore:list     # list available backups
 npm run restore          # restore the most recent (snapshots + profile only)
 node ../scripts/restore.mjs --oauth                    # also restore OAuth tokens
 node ../scripts/restore.mjs --from 2026-05-26-1430     # pick a specific backup
+node ../scripts/restore.mjs --gate                     # also the accounts gate's home
+node ../scripts/restore.mjs --gate --oauth             # …and invited people's tokens
 ```
 Keeps the last 10 by default (`--keep N` to change), prunes older. OAuth
 files are written mode 0600. Wire into `launchd` / `cron` for automatic
 recurring backups.
+
+With accounts on ([Sharing it](#sharing-it-accounts-and-google-sign-in)),
+the backup also takes `~/.trail-train`: `gate.json`, `users.json`, and each
+invited person's whole data folder and tokens, all treated as sensitive. It
+leaves out `sessions.json`, because a restored copy would bring back
+sign-ins ended since, and people simply sign in again. It also leaves out
+`logs/` and the caches. Restore never touches the gate's home unless you pass
+`--gate`, so rolling back your own snapshot doesn't roll back everyone else's.
+Quit Trail Train first, and check `gate.json` afterwards: it comes back as it
+was, so anyone you removed since is invited again.
 
 **3. Recovery flow if everything is lost.** All personal data is reproducible
 from the original sources:
@@ -876,7 +1067,9 @@ npm run sync:all && npm run coach
 
 Personal Strava + Oura snapshots are gitignored. The OAuth tokens live in
 `~/.config/{oura,strava-mcp}/` outside the repo. Nothing personal lands in
-git.
+git. With accounts on, everyone else's data and tokens live under
+`~/.trail-train/` (mode 700), also outside the repo; [`PRIVACY.md`](PRIVACY.md)
+says what is kept and how someone is removed.
 
 ## Tech
 

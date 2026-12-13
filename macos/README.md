@@ -19,7 +19,8 @@ Two bundles, built and installed to `/Applications` by `./build-app.sh`:
   helper bundle is the shape that verifiably works on this machine.
 
 Rebuild after editing `TrailTrain.applescript`, `server-runner.sh`, or the
-icon: `./macos/build-app.sh`. The `.app` bundles are build products and are
+icon: `./macos/build-app.sh`. Switching accounts mode on or off doesn't
+need a rebuild: quit the app and open it again. The `.app` bundles are build products and are
 not committed; `icon.html` is the icon source and `icon-1024.png` the
 rendered master it builds the icns ladder from.
 
@@ -41,6 +42,33 @@ matching the launcher's kill pattern (this checkout's `vite`, not
 `vite build`/`preview`) is stopped; a worktree's server or any other process
 on the port is never touched. A click while the app is already running only
 focuses the tab.
+
+## Accounts mode
+
+With `~/.trail-train/gate.json` present (see "Sharing it" in the main
+README), the helper runs the sign-in gate on 38100 instead of vite
+(`node <repo>/gate/server.mjs`, logging to the same file), and the gate runs
+the owner's vite on 38110 and each invited person's on a port of its own.
+Without the file, nothing changes. The Dock app checks the same file at
+launch:
+
+- **Health** asks `/__gate/health` (which answers without a session) for
+  the gate's own marker, since `/` is now a sign-in redirect. A plain vite
+  on the port doesn't count as the gate.
+- **Quit and fresh launch** stop the gate by sending TERM to its process
+  group. The gate then stops its backends (each in its own group, along
+  with anything they spawned) before it exits. If it's still there after
+  10 s, its backends' groups are killed and then the gate itself.
+- The gate must answer at `http://localhost:38100`: keep that in
+  gate.json's `origins` and leave `port` at its default. The runner logs a
+  warning if `origins` lacks it.
+- A gate started by hand with a relative path (`node gate/server.mjs`) is
+  not recognised as this app's: the Dock app uses it if it answers, but
+  never stops it.
+
+The gate's own output goes to `~/Library/Logs/TrailTrain.log`. Each
+backend logs to `~/.trail-train/logs/<id>.log`, and the owner's is
+`owner.log`.
 
 ## Chrome tab reuse
 

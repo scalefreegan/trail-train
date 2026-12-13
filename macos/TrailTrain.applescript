@@ -19,6 +19,12 @@
 -- A fresh launch restarts the server (stopExistingServer), so opening the
 -- app always runs the checkout's current code.
 --
+-- Accounts mode (docs/PRD-accounts.md): with ~/.trail-train/gate.json present
+-- the helper runs the sign-in gate on the port instead (server-runner.sh), and
+-- the gate runs the owner's vite on 38110 and everyone else's. Then `/` is a
+-- sign-in redirect, so health asks the gate's own route, and Quit stops the
+-- gate, which takes its backends down with it.
+--
 -- The server runs on the FIXED port below (strictPort in vite.config.ts), so
 -- health checks and the dashboard URL are deterministic.
 -- Built and installed by macos/build-app.sh (osacompile -s for stay-open).
@@ -34,7 +40,23 @@ property dashUrl : "http://localhost:38100"
 -- a subcommand), and the pattern no longer matches its own text in the
 -- `sh -c "pgrep -f ..."` line that stopExistingServer's check runs.
 property killPattern : "/Users/brooks/Documents/git/trail-train/web/node_modules/.bin/vite($| --)"
+-- The gate, as the helper starts it: `node` with this absolute path and no
+-- arguments, so a worktree's gate (or one started by hand as a relative
+-- `node gate/server.mjs`) never matches. Its backends are not matched by
+-- either pattern: the gate stops them itself.
+property gatePattern : "/Users/brooks/Documents/git/trail-train/gate/server.mjs$"
 property wasUp : false
+-- set at each launch from gateConfigured(); the helper decides by the same file
+property gated : false
+
+on gateConfigured()
+	try
+		do shell script "test -f ~/.trail-train/gate.json"
+		return true
+	on error
+		return false
+	end try
+end gateConfigured
 
 on serverUp()
 	-- Match a string only the dashboard serves, not a bare 200. strictPort
@@ -43,9 +65,20 @@ on serverUp()
 	-- the browser to it. The whole reason 38100 was chosen was to make a
 	-- collision detectable — so detect it. The app's <title> is the marker
 	-- (tt-yib.5: it used to be the race name, which changes per race).
+	-- Behind the gate, `/` is a redirect to sign-in (or a 401) with no marker
+	-- in it, so ask the gate's health route, which answers without a session.
+	-- Its marker is its own: a plain vite serves its index page (title and
+	-- all) for any path, and must not pass for a gate.
+	if gated then
+		set probeUrl to dashUrl & "/__gate/health"
+		set marker to "Trail Train gate"
+	else
+		set probeUrl to dashUrl
+		set marker to "Trail Train"
+	end if
 	try
-		set body to do shell script "curl -s --max-time 2 " & dashUrl
-		return body contains "Trail Train"
+		set body to do shell script "curl -s --max-time 2 " & probeUrl
+		return body contains marker
 	on error
 		return false
 	end try
@@ -166,33 +199,52 @@ end openDashboard
 -- this checkout is stopped first and a new one started: otherwise a
 -- server left running for days (a manual `npm run dev`, or one that outlived
 -- its Dock icon) keeps serving whatever it loaded, and quitting and
--- reopening the app changes nothing. Only a server matching killPattern
--- (this checkout's vite) is stopped: a worktree's server, or a stranger on
--- the port, is never touched. A click while the app is running (reopen)
--- still just focuses the tab.
+-- reopening the app changes nothing. Only a server matching killPattern or
+-- gatePattern (this checkout's vite or gate) is stopped: a worktree's server,
+-- or a stranger on the port, is never touched. A click while the app is
+-- running (reopen) still just focuses the tab.
 on stopExistingServer()
-	try
-		do shell script "pgrep -f " & quoted form of killPattern
-	on error
-		return -- none of ours running
-	end try
+	if not (serverRunning(killPattern) or serverRunning(gatePattern)) then return -- none of ours running
 	try
 		do shell script "echo " & quoted form of ("[launcher] fresh launch: stopping the running server " & (current date)) & " >> ~/Library/Logs/TrailTrain.log"
 	end try
-	try
-		do shell script "pkill -f " & quoted form of killPattern
-	end try
-	-- wait for it to let go of the port (TERM first, KILL after 10 s)
+	stopServers("TERM")
+	-- wait for it to let go of the port (TERM first, KILL after 10 s). A
+	-- gate closes its port first and then stops its backends, so wait for
+	-- the gate itself to be gone: the next gate's owner backend needs 38110.
 	repeat with i from 1 to 30
-		if not portBound() then return
-		if i = 20 then
-			try
-				do shell script "pkill -9 -f " & quoted form of killPattern
-			end try
-		end if
+		if not (portBound() or serverRunning(gatePattern)) then return
+		if i = 20 then stopServers("KILL")
 		delay 0.5
 	end repeat
 end stopExistingServer
+
+on serverRunning(pattern)
+	try
+		do shell script "pgrep -f " & quoted form of pattern
+		return true
+	on error
+		return false
+	end try
+end serverRunning
+
+-- Stop this checkout's server, whichever kind is up. vite by its command
+-- line, as always. The gate through its process group: the helper starts it
+-- as a group leader, and TERM lets it stop the backends it started before it
+-- exits (each leads its own group, so a coach run mid-flight goes with its
+-- vite). KILL gives it no such chance, so then its children's groups go
+-- first. A gate that does not lead a group (started under npm) has no group
+-- of its own to signal, and only the gate is signalled.
+on stopServers(sig)
+	try
+		do shell script "pkill -" & sig & " -f " & quoted form of killPattern
+	end try
+	set kids to ""
+	if sig is "KILL" then set kids to "for c in $(pgrep -P $p); do kill -KILL -- -$c 2>/dev/null || kill -KILL $c; done; "
+	try
+		do shell script "for p in $(pgrep -f " & quoted form of gatePattern & "); do " & kids & "kill -" & sig & " -- -$p 2>/dev/null || kill -" & sig & " $p; done"
+	end try
+end stopServers
 
 on portBound()
 	try
@@ -205,6 +257,7 @@ end portBound
 
 on run
 	stopExistingServer()
+	set gated to gateConfigured()
 	if not serverUp() then
 		startServer()
 		if serverUp() then
@@ -222,7 +275,10 @@ end run
 
 -- double-clicking the icon while already running lands here: focus, don't fork
 on reopen
-	if not serverUp() then startServer()
+	if not serverUp() then
+		set gated to gateConfigured()
+		startServer()
+	end if
 	openDashboard()
 end reopen
 
@@ -239,8 +295,6 @@ on idle
 end idle
 
 on quit
-	try
-		do shell script "pkill -f " & quoted form of killPattern
-	end try
+	stopServers("TERM")
 	continue quit
 end quit
