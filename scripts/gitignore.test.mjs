@@ -92,5 +92,6 @@ test("the per-root .trail/ bookkeeping (the daily AI-run counter and its lock) i
   // scripts/agent-run.mjs claimAgentRun writes it under the project root,
   // which for the owner's backend is this checkout.
   assert.equal(await isIgnored(path.join(".trail", "agent-usage.json")), true);
-  assert.equal(await isIgnored(path.join(".trail", "agent-usage.json.lock")), true);
+  assert.equal(await isIgnored(path.join(".trail", "agent-usage.lock", "123.1765600000000.abcd1234")), true);
+  assert.equal(await isIgnored(path.join(".trail", "agent-usage.lock.123.1765600000000.abcd1234", "123.1765600000000.abcd1234")), true);
 });

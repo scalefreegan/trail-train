@@ -26,6 +26,7 @@ import {
   failureHint,
   isTerminalFailure,
   runClaudeJson,
+  usageLockPath,
   usagePath,
 } from "./agent-run.mjs";
 
@@ -66,6 +67,27 @@ async function withRoot(fn) {
 
 const readUsage = async (root) => JSON.parse(await fs.readFile(usagePath(root), "utf8"));
 
+/** What .trail/ holds: after every claim has returned, only the counter — no
+    lock, and no half-built one beside it. */
+const trailFiles = async (root) => (await fs.readdir(path.dirname(usagePath(root)))).sort();
+
+/** A pid that was real a moment ago and is now certainly gone. */
+async function goneAPid() {
+  const child = spawn(process.execPath, ["-e", ""]);
+  await new Promise((r) => child.on("exit", r));
+  return child.pid;
+}
+
+/** Plant a lock as withLock leaves one: a directory holding one empty file
+    named for its holder. Returns that file's path. */
+async function plantLock(root, owner) {
+  const lock = usageLockPath(root);
+  await fs.mkdir(lock, { recursive: true });
+  const file = path.join(lock, owner);
+  await fs.writeFile(file, "");
+  return file;
+}
+
 test("no cap: every claim is allowed and nothing is written", async () => {
   await withRoot(async (root) => {
     for (const cap of [undefined, "", "   "]) {
@@ -87,7 +109,7 @@ test("a cap of n allows n runs today, then refuses with the allowance sentence a
       await assert.rejects(claimAgentRun(root), { message: ALLOWANCE_USED_UP });
       assert.deepEqual(await readUsage(root), { date: localDate(), count: 2 }, "a refused run is not counted");
       // The lock is released after every claim, refused ones included.
-      await assert.rejects(fs.stat(`${usagePath(root)}.lock`), { code: "ENOENT" });
+      assert.deepEqual(await trailFiles(root), ["agent-usage.json"]);
     });
     // Raising the cap mid-day (the gate re-reads gate.json on restart) lets
     // the remaining difference through, counted from today's total.
@@ -158,32 +180,61 @@ test("concurrent claims from separate processes never overshoot the cap", async 
   });
 });
 
+test("concurrent claims from separate processes never overshoot the cap, however their steps interleave", async () => {
+  // The test above rarely catches claimers mid-step. These are made to
+  // interleave badly: every fs/promises call in each child waits a random few
+  // ms before it starts and after it ends, which widens every gap between
+  // looking at the lock and acting on it — the gaps a stale-lock break or a
+  // release can fall into. Each child exits as soon as it has claimed, so the
+  // rest keep meeting locks whose holders have just died. (The delay reaches
+  // agent-run.mjs because it calls fs.<name> on the one fs/promises object,
+  // looked up at call time.) A lock that moved a live holder's lock aside and
+  // could not always put it back let 13–18 of these 24 through a cap of 12.
+  await withRoot(async (root) => {
+    const script = `
+      import fs from "node:fs/promises";
+      const nap = () => new Promise((r) => setTimeout(r, Math.random() * 15));
+      for (const name of Object.keys(fs)) {
+        const real = fs[name];
+        if (typeof real !== "function") continue;
+        fs[name] = async (...args) => {
+          await nap();
+          try { return await real.apply(fs, args); } finally { await nap(); }
+        };
+      }
+      const { claimAgentRun } = await import(${JSON.stringify(AGENT_RUN)});
+      try { await claimAgentRun(${JSON.stringify(root)}); console.log("ok"); }
+      catch (e) { console.log("refused: " + e.message); }
+    `;
+    const env = { ...process.env, TRAIL_AGENT_DAILY_CAP: "12" };
+    delete env.NODE_TEST_CONTEXT;
+    const outs = await Promise.all(Array.from({ length: 24 }, () =>
+      execFileAsync(process.execPath, ["--input-type=module", "-e", script], { env }).then((r) => r.stdout.trim())));
+    assert.equal(outs.filter((o) => o === "ok").length, 12, outs.join("\n"));
+    assert.ok(outs.filter((o) => o !== "ok").every((o) => o === `refused: ${ALLOWANCE_USED_UP}`), outs.join("\n"));
+    assert.equal((await readUsage(root)).count, 12);
+    assert.deepEqual(await trailFiles(root), ["agent-usage.json"]);
+  });
+});
+
 test("a lock left by a dead claimer is broken, not waited on forever", async () => {
   await withRoot(async (root) => {
-    // A pid that was real a moment ago and is now certainly gone.
-    const child = spawn(process.execPath, ["-e", ""]);
-    const deadPid = child.pid;
-    await new Promise((r) => child.on("exit", r));
-    const lock = `${usagePath(root)}.lock`;
-    await fs.mkdir(path.dirname(lock), { recursive: true });
-    await fs.writeFile(lock, `${deadPid}.${Date.now()}.abc`);
+    await plantLock(root, `${await goneAPid()}.${Date.now()}.abc`);
     await withEnv({ TRAIL_AGENT_DAILY_CAP: "3" }, async () => {
       const t0 = Date.now();
       assert.equal((await claimAgentRun(root)).count, 1);
       assert.ok(Date.now() - t0 < 5_000, "a dead holder's lock is broken at once, not after the wait");
     });
-    await assert.rejects(fs.stat(lock), { code: "ENOENT" });
+    assert.deepEqual(await trailFiles(root), ["agent-usage.json"]);
   });
 });
 
 test("a lock held far longer than any claim takes is broken even when its pid is alive", async () => {
   // pid reuse: the holder died and something else now has its number.
   await withRoot(async (root) => {
-    const lock = `${usagePath(root)}.lock`;
-    await fs.mkdir(path.dirname(lock), { recursive: true });
-    await fs.writeFile(lock, `${process.pid}.0.abc`);
+    const owner = await plantLock(root, `${process.pid}.0.abc`);
     const old = new Date(Date.now() - 60_000);
-    await fs.utimes(lock, old, old);
+    await fs.utimes(owner, old, old);
     await withEnv({ TRAIL_AGENT_DAILY_CAP: "3" }, async () => {
       assert.equal((await claimAgentRun(root)).count, 1);
     });
@@ -192,18 +243,94 @@ test("a lock held far longer than any claim takes is broken even when its pid is
 
 test("a live holder is waited for, not broken", async () => {
   await withRoot(async (root) => {
-    const lock = `${usagePath(root)}.lock`;
-    await fs.mkdir(path.dirname(lock), { recursive: true });
-    const held = `${process.pid}.${Date.now()}.held`;
-    await fs.writeFile(lock, held);
+    const owner = await plantLock(root, `${process.pid}.${Date.now()}.held`);
     await withEnv({ TRAIL_AGENT_DAILY_CAP: "3" }, async () => {
       let done = false;
       const claim = claimAgentRun(root).then((r) => { done = true; return r; });
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(done, false, "the claim must wait while a live claimer holds the lock");
-      assert.equal(await fs.readFile(lock, "utf8"), held, "and must leave that claimer's lock alone");
-      await fs.rm(lock); // the holder releases
+      await fs.stat(owner); // and must leave that claimer's lock alone
+      await fs.rm(usageLockPath(root), { recursive: true }); // the holder releases
       assert.equal((await claim).count, 1);
+    });
+  });
+});
+
+test("a stale judgment that is out of date by the time it acts breaks nothing", async (t) => {
+  // The interleaving that once let two claimers count at once, made to
+  // happen every time: a claimer finds a dead holder's lock, and between
+  // judging it stale and breaking it, the lock changes hands — the dead
+  // holder had released it before it died, and a live claimer took it.
+  await withRoot(async (root) => {
+    const dead = await plantLock(root, `${await goneAPid()}.${Date.now()}.dead`);
+    const live = path.join(usageLockPath(root), `${process.pid}.${Date.now()}.live`);
+    const realStat = fs.stat;
+    let handedOver = false;
+    // The claimer's last look before it breaks the lock is its stat of the
+    // holder's file — so the lock changes hands just after that.
+    t.mock.method(fs, "stat", async (...args) => {
+      const st = await realStat.apply(fs, args);
+      if (args[0] === dead && !handedOver) {
+        handedOver = true;
+        await fs.unlink(dead);
+        await fs.writeFile(live, "");
+      }
+      return st;
+    });
+    await withEnv({ TRAIL_AGENT_DAILY_CAP: "3" }, async () => {
+      let done = false;
+      const claim = claimAgentRun(root).then((r) => { done = true; return r; });
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(handedOver, true, "the claimer judged the dead holder's lock");
+      assert.equal(done, false, "and then waited for the live holder rather than breaking its lock");
+      assert.deepEqual(await fs.readdir(usageLockPath(root)), [path.basename(live)]);
+      await fs.rm(usageLockPath(root), { recursive: true }); // the live holder releases
+      assert.equal((await claim).count, 1);
+    });
+  });
+});
+
+test("a claimer whose lock was broken as stale lets go of its own lock only", async (t) => {
+  // Two claims are held mid-count (their read of the counter is made to
+  // wait): the first long enough to be judged stale, so the second breaks
+  // its lock and takes over. When the first finishes, it must not release
+  // the second's lock — a third claimer still has to wait for the second.
+  await withRoot(async (root) => {
+    const realReadFile = fs.readFile;
+    const gates = [];
+    t.mock.method(fs, "readFile", async (...args) => {
+      if (args[0] === usagePath(root)) {
+        let open;
+        const gate = new Promise((r) => { open = r; });
+        gates.push(open);
+        await gate;
+      }
+      return realReadFile.apply(fs, args);
+    });
+    const until = async (cond) => { while (!cond()) await new Promise((r) => setTimeout(r, 5)); };
+    await withEnv({ TRAIL_AGENT_DAILY_CAP: "5" }, async () => {
+      const first = claimAgentRun(root);
+      await until(() => gates.length === 1);
+      const [firstOwner] = await fs.readdir(usageLockPath(root));
+      const old = new Date(Date.now() - 60_000);
+      await fs.utimes(path.join(usageLockPath(root), firstOwner), old, old);
+      const second = claimAgentRun(root);
+      await until(() => gates.length === 2);
+      const [secondOwner] = await fs.readdir(usageLockPath(root));
+      assert.notEqual(secondOwner, firstOwner, "the second claim broke the first's stale lock");
+      gates[0]();
+      await first;
+      assert.deepEqual(await fs.readdir(usageLockPath(root)), [secondOwner], "the first let go of nothing of the second's");
+      let thirdDone = false;
+      const third = claimAgentRun(root).then((r) => { thirdDone = true; return r; });
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(thirdDone, false, "a third claim waits for the second");
+      gates[1]();
+      await second;
+      await until(() => gates.length === 3);
+      gates[2]();
+      await third;
+      assert.deepEqual(await trailFiles(root), ["agent-usage.json"]);
     });
   });
 });
