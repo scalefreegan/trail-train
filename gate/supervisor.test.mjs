@@ -134,6 +134,24 @@ test('stopping a backend takes its detached runs with it — their own session a
   await until('and what it started', () => !alive(child))
 })
 
+test('a backend that dies on its own takes its detached runs with it too, and is restarted', async (t) => {
+  const home = await tmpDir(t)
+  const { sup, logs } = supervise(t, path.join(home, 'logs'), { stopGraceMs: 300, treeEveryMs: 100 })
+  const pidFile = path.join(home, 'run.pids')
+  const b = sup.ensure(backendSpec({ key: 'c0ffee000002', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH, FAKE_DETACHED_PIDFILE: pidFile } }))
+  assert.equal(await sup.waitReady(b.key, 5000), true)
+  await until('the detached run to be under way', () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').includes(' '))
+  const [run, child] = fs.readFileSync(pidFile, 'utf8').split(' ').map(Number)
+  t.after(() => { for (const p of [run, child]) try { process.kill(p, 'SIGKILL') } catch { /* gone, as it should be */ } })
+  await new Promise((r) => setTimeout(r, 400)) // a reading of the tree or two
+  fs.rmSync(pidFile)
+  await fetch(`http://127.0.0.1:${b.port}/crash`, { headers: { 'x-trail-backend-token': b.token } }).then((r) => r.text())
+  await until('the detached run to be gone', () => !alive(run))
+  await until('and what it started', () => !alive(child))
+  assert.ok(logs.some((m) => /left \d+ process\(es\) running/.test(m)), logs.join('\n'))
+  assert.equal(await sup.waitReady(b.key, 5000), true, 'and the backend is back')
+})
+
 /** A server in this process standing in for something left on a port. */
 async function squatter(t, port = 0) {
   const srv = http.createServer((_q, r) => r.end('{"stale":true}'))

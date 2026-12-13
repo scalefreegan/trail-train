@@ -10,6 +10,11 @@
 // a backend therefore takes a snapshot of its whole process tree first (ps:
 // every descendant, and every process group one of them leads) and signals
 // all of it, TERM and then, after a grace period, KILL for whatever is left.
+// A Vite that dies on its own gives no chance to read its tree, so while it
+// runs the tree is re-read every few seconds; when it exits unasked, what is
+// left of the last reading (the same pid still in the same group, so a pid
+// the OS has since handed to something else is never touched) is ended too
+// before the restart.
 //
 // The cost of detaching is that a gate killed with SIGKILL leaves its
 // backends running. "Ready" is therefore never just "something answers on the
@@ -208,7 +213,7 @@ export function probe(port, pathName, token) {
 
 /**
  * @param {{logsDir: string, command: (o: {port: number}) => {command: string, args: string[], cwd: string},
- *   healthPath?: string, readyTimeoutMs?: number, stopGraceMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
+ *   healthPath?: string, readyTimeoutMs?: number, stopGraceMs?: number, treeEveryMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
  *   log?: (m: string) => void}} opts
  */
 export function createSupervisor({
@@ -217,6 +222,7 @@ export function createSupervisor({
   healthPath = '/',
   readyTimeoutMs = 90_000,
   stopGraceMs = 5000,
+  treeEveryMs = 5000,
   backoffMs = { initial: 1000, max: 30_000, resetAfter: 60_000 },
   log = (m) => console.error(m),
 }) {
@@ -268,6 +274,14 @@ export function createSupervisor({
     b.startedAt = Date.now()
     proc.on('error', (e) => onExit(b, proc, null, null, `spawn failed: ${e.message}`))
     proc.on('exit', (code, signal) => onExit(b, proc, code, signal))
+    b.lastTree = new Map()
+    b.treeTimer = setInterval(async () => {
+      const table = await processTable()
+      if (b.proc !== proc || b.exited) return
+      const { pids } = treeOf(proc.pid, table)
+      b.lastTree = new Map([...pids].filter((p) => p !== proc.pid && table.has(p)).map((p) => [p, table.get(p).pgid]))
+    }, treeEveryMs)
+    b.treeTimer.unref()
 
     const deadline = Date.now() + readyTimeoutMs
     let impostorLogged = false
@@ -320,8 +334,28 @@ export function createSupervisor({
     proc.handled = true
     b.exited = true
     b.proc = null
+    clearInterval(b.treeTimer)
     if (b.stopping) return
+    reapLeftovers(b, b.lastTree).catch((e) => log(`[gate] backend "${b.key}": ending what it left running: ${e.message}`))
     crashed(b, why ?? `exited (${signal ?? `code ${code}`})`)
+  }
+
+  /** End what a backend that died on its own left running (see the top):
+   *  only processes still in the group they were seen in. */
+  async function reapLeftovers(b, seen) {
+    if (!seen?.size) return
+    const still = async () => {
+      const table = await processTable()
+      return [...seen].filter(([p, g]) => table.get(p)?.pgid === g)
+    }
+    const signal = (left, sig) => signalTree({ pids: new Set(left.map(([p]) => p)), groups: new Set() }, sig)
+    let left = await still()
+    if (!left.length) return
+    log(`[gate] backend "${b.key}" left ${left.length} process(es) running (a coach run, a sync) — ending them`)
+    signal(left, 'SIGTERM')
+    const deadline = Date.now() + stopGraceMs
+    while (Date.now() < deadline && (left = await still()).length) await new Promise((r) => setTimeout(r, 100))
+    if (left.length) signal(left, 'SIGKILL')
   }
 
   function crashed(b, why) {
@@ -378,6 +412,7 @@ export function createSupervisor({
       b.stopping = true
       b.state = 'stopped'
       if (b.timer) clearTimeout(b.timer)
+      clearInterval(b.treeTimer)
       settleWaiters(b, false)
       const proc = b.proc
       if (!proc || proc.exitCode != null || proc.signalCode != null) return
