@@ -1,5 +1,9 @@
 # Dependencies
 node_modules/
+# The gate's own install (gate/package.json). No trailing slash on purpose:
+# `dir/` matches only a real folder, so a symlinked node_modules would slip
+# past the rule above and be committed as a link.
+gate/node_modules
 
 # Build output
 web/dist/

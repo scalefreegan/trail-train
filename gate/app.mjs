@@ -1,0 +1,309 @@
+// The gate's request handling (docs/PRD-accounts.md, "Sign-in" and "Gate
+// request handling"), separate from server.mjs so the tests can drive it with
+// a local key set, a stub supervisor and an ephemeral port.
+//
+// Order of checks for every request, and why in this order:
+//   1. Host must be one of gate.json's origins — before anything else reads
+//      the request, so a DNS-rebinding page never even reaches the cookies.
+//   2. A state-changing method must come from one of those origins (CSRF).
+//   3. /__gate/* is the gate's own: sign-in, sign-out, "who am I", pages.
+//   4. Everything else needs a live session whose email is STILL on the
+//      allowlist (checked on every request, so an edit to gate.json locks a
+//      person out at once), and is proxied to that person's own backend.
+
+import crypto from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { accessFor, normEmail, originForHost } from './config.mjs'
+import { SignInError } from './google.mjs'
+import {
+  NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
+  readBody, redirect, safeNext, sendHtml, sendJson, sendText, serializeCookie,
+} from './http-util.mjs'
+import { LOGIN_CSP, PAGE_CSP, loginPage, notInvitedPage, startingPage } from './pages.mjs'
+import { proxyHttp, proxyUpgrade, refuseUpgrade } from './proxy.mjs'
+import { ensureRoot } from './roots.mjs'
+import { SESSION_TTL_MS } from './store.mjs'
+import { backendSpec } from './supervisor.mjs'
+
+const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const NONCE_TTL_S = 30 * 60
+/** The owner's backend is one process however many sessions the owner has. */
+export const OWNER_KEY = 'owner'
+
+const STATIC = {
+  '/__gate/login.js': { file: path.join(GATE_DIR, 'public', 'login.js'), type: 'text/javascript; charset=utf-8' },
+  '/__gate/gate.css': { file: path.join(GATE_DIR, 'public', 'gate.css'), type: 'text/css; charset=utf-8' },
+}
+
+/**
+ * @param {{
+ *   config: {get: () => any},
+ *   store: Awaited<ReturnType<typeof import('./store.mjs').openStore>>,
+ *   verify: ReturnType<typeof import('./google.mjs').makeVerifier>,
+ *   supervisor: ReturnType<typeof import('./supervisor.mjs').createSupervisor>,
+ *   home: string,
+ *   checkout: string,
+ *   throttle?: ReturnType<typeof createThrottle>,
+ *   bootWaitMs?: {navigation: number, other: number},
+ *   log?: (m: string) => void,
+ * }} deps
+ */
+export function createGate({
+  config, store, verify, supervisor, home, checkout,
+  throttle = createThrottle(),
+  bootWaitMs = { navigation: 1500, other: 15_000 },
+  log = (m) => console.error(m),
+}) {
+  const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
+
+  /** The cookie that carries a session, with the flags the PRD fixes. */
+  const sessionCookie = (token, secure) =>
+    serializeCookie(SESSION_COOKIE, token, { maxAgeS: SESSION_TTL_MS / 1000, sameSite: 'Lax', secure })
+  const clearSession = (secure) => serializeCookie(SESSION_COOKIE, '', { maxAgeS: 0, sameSite: 'Lax', secure })
+  // The nonce only travels to the gate's own sign-in POST, so it can be
+  // Strict and scoped to /__gate.
+  const nonceCookie = (nonce, secure) =>
+    serializeCookie(NONCE_COOKIE, nonce, { path: '/__gate', maxAgeS: NONCE_TTL_S, sameSite: 'Strict', secure })
+  const clearNonce = (secure) => serializeCookie(NONCE_COOKIE, '', { path: '/__gate', maxAgeS: 0, sameSite: 'Strict', secure })
+
+  /**
+   * The signed-in person behind a request, or null. Also enforces the
+   * allowlist: a session whose email has been taken off gate.json is ended
+   * here (all of that account's sessions, every device), and their backend
+   * stopped.
+   * @returns {Promise<null | {user: {id: string, email: string}, sub: string, access: any, token: string, slid: boolean}>}
+   */
+  async function identify(req, cfg) {
+    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
+    if (!token) return null
+    const s = await store.touchSession(token)
+    if (!s) return null
+    const user = store.userBySub(s.sub)
+    if (!user) {
+      await store.endSession(token)
+      return null
+    }
+    const access = accessFor(cfg, user.email)
+    if (!access) {
+      const n = await store.endSessionsFor(s.sub)
+      log(`[gate] ${user.email} is no longer on the allowlist — ended ${n} session(s)`)
+      if (supervisor.get(user.id)) await supervisor.stop(user.id)
+      return null
+    }
+    return { user, sub: s.sub, access, token, slid: s.slid }
+  }
+
+  /** Backends being set up right now, so concurrent first requests (the page
+   *  and its assets, or sign-in's own kick-off) share one root check. */
+  const settingUp = new Map()
+
+  /** The person's backend, started if it is not running yet. */
+  function backendFor(who, cfg) {
+    const key = who.access.owner ? OWNER_KEY : who.user.id
+    const running = supervisor.get(key)
+    if (running) return Promise.resolve(running)
+    if (settingUp.has(key)) return settingUp.get(key)
+    const p = (async () => {
+      const paths = who.access.owner ? undefined : await ensureRoot({ home, id: who.user.id, checkout })
+      return supervisor.ensure(backendSpec({ key, owner: who.access.owner, config: cfg, dailyAgentRuns: who.access.dailyAgentRuns, paths }))
+    })().finally(() => settingUp.delete(key))
+    settingUp.set(key, p)
+    return p
+  }
+
+  /** The owner's backend, started with the gate rather than on first use. */
+  function startOwner() {
+    const cfg = config.get()
+    return supervisor.ensure(backendSpec({ key: OWNER_KEY, owner: true, config: cfg, dailyAgentRuns: null }))
+  }
+
+  function signedOut(req, res, extraHeaders = {}) {
+    if (isNavigation(req)) {
+      return redirect(res, `/__gate/login?next=${encodeURIComponent(safeNext(req.url))}`, extraHeaders)
+    }
+    sendJson(res, 401, { code: 'signed_out', error: 'Sign in to Trail Train.' }, extraHeaders)
+  }
+
+  function notStarted(req, res, b) {
+    if (isNavigation(req)) {
+      return sendHtml(res, 503, startingPage({ slow: (b?.failures ?? 0) > 1 }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
+    }
+    sendJson(res, 503, { code: 'starting', error: 'Your Trail Train is starting. Try again in a moment.' }, { 'retry-after': '2' })
+  }
+
+  async function serveStatic(res, file, type) {
+    let body
+    try { body = await fs.readFile(file) } catch { return sendText(res, 404, 'not found') }
+    res.writeHead(200, { 'content-type': type, 'content-length': body.length, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
+    res.end(body)
+  }
+
+  // ---------- /__gate/* ----------
+
+  async function gateRoute(req, res, cfg, secure, pathname) {
+    const query = new URLSearchParams(req.url.includes('?') ? req.url.slice(req.url.indexOf('?') + 1) : '')
+    const get = req.method === 'GET' || req.method === 'HEAD'
+
+    if (get && STATIC[pathname]) return serveStatic(res, STATIC[pathname].file, STATIC[pathname].type)
+    if (get && pathname === '/__gate/favicon.svg') return serveStatic(res, favicon, 'image/svg+xml')
+    // For the Mac launcher (phase 2): answers without a session, says nothing.
+    if (get && pathname === '/__gate/health') return sendText(res, 200, 'Trail Train gate: ok')
+
+    if (get && pathname === '/__gate/login') {
+      const next = safeNext(query.get('next') ?? '/')
+      const who = await identify(req, cfg)
+      if (who) return redirect(res, next, who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
+      const nonce = crypto.randomBytes(24).toString('base64url')
+      return sendHtml(res, 200, loginPage({ clientId: cfg.googleClientId, nonce, next }), {
+        'content-security-policy': LOGIN_CSP,
+        // Google's popup has to be able to talk back to this window.
+        'cross-origin-opener-policy': 'same-origin-allow-popups',
+        'set-cookie': nonceCookie(nonce, secure),
+      })
+    }
+
+    if (get && pathname === '/__gate/not-invited') {
+      return sendHtml(res, 200, notInvitedPage(), { 'content-security-policy': PAGE_CSP })
+    }
+
+    if (req.method === 'POST' && pathname === '/__gate/google') return signIn(req, res, cfg, secure)
+
+    if (req.method === 'POST' && pathname === '/__gate/logout') {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
+      if (token) await store.endSession(token)
+      const headers = { 'set-cookie': clearSession(secure) }
+      if (req.headers['sec-fetch-mode'] === 'navigate') {
+        res.writeHead(303, { location: '/__gate/login', 'cache-control': 'no-store', 'content-length': 0, ...headers })
+        return res.end()
+      }
+      return sendJson(res, 200, { ok: true }, headers)
+    }
+
+    if (get && pathname === '/__gate/me') {
+      const who = await identify(req, cfg)
+      if (!who) return sendJson(res, 401, { code: 'signed_out', error: 'Sign in to Trail Train.' })
+      return sendJson(res, 200, { email: who.access.email, owner: who.access.owner, dailyAgentRuns: who.access.dailyAgentRuns },
+        who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
+    }
+
+    return sendJson(res, 404, { code: 'not_found', error: 'No such gate page.' })
+  }
+
+  /** POST /__gate/google { credential, next } — Google's ID token in, a session out. */
+  async function signIn(req, res, cfg, secure) {
+    const t = throttle.take(clientKey(req))
+    if (!t.ok) {
+      return sendJson(res, 429, { code: 'slow_down', error: 'Too many sign-in attempts. Wait a few minutes and try again.' }, { 'retry-after': String(t.retryAfterS) })
+    }
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+      return sendJson(res, 415, { code: 'bad_request', error: 'Expected JSON.' })
+    }
+    let body
+    try { body = JSON.parse(await readBody(req)) } catch (e) {
+      return sendJson(res, e.status ?? 400, { code: 'bad_request', error: 'That sign-in request was malformed.' })
+    }
+    const cookies = parseCookies(req.headers.cookie)
+    let identity
+    try {
+      identity = await verify(body?.credential, { clientId: cfg.googleClientId, nonce: cookies[NONCE_COOKIE] || null })
+    } catch (e) {
+      if (!(e instanceof SignInError)) throw e
+      return sendJson(res, 401, { code: e.code, error: e.message })
+    }
+    const access = accessFor(cfg, identity.email)
+    if (!access) {
+      // Deliberately nothing written: no account, no root, no log line with
+      // the address. Turning someone away should leave no trace of them.
+      return sendJson(res, 403, { code: 'not_invited', error: 'This Trail Train is invite-only — ask its owner for access.' })
+    }
+    const { user, created } = await store.upsertUser({ sub: identity.sub, email: normEmail(identity.email) })
+    if (created) log(`[gate] new account ${user.id} for ${user.email}`)
+    if (!access.owner) await ensureRoot({ home, id: user.id, checkout })
+    // A session cookie the browser already held (somebody else's, on a shared
+    // machine, or a planted one) is ended rather than left valid beside the
+    // new one.
+    if (cookies[SESSION_COOKIE]) await store.endSession(cookies[SESSION_COOKIE])
+    const token = await store.createSession(identity.sub)
+    // Start their app now, so it boots while the browser navigates.
+    backendFor({ user, access }, cfg).catch((e) => log(`[gate] could not start ${user.id}'s backend: ${e.message}`))
+    return sendJson(res, 200, { ok: true, next: safeNext(body?.next ?? '/') }, {
+      'set-cookie': [sessionCookie(token, secure), clearNonce(secure)],
+    })
+  }
+
+  // ---------- everything else: the person's app ----------
+
+  async function handleRequest(req, res) {
+    const cfg = config.get()
+    const origin = originForHost(cfg, req.headers.host)
+    if (!origin) return sendText(res, 403, 'Trail Train does not answer on this address.')
+    if (!originAllowed(cfg, req)) return sendJson(res, 403, { code: 'cross_origin', error: 'cross-origin request refused' })
+    const secure = origin.startsWith('https:')
+    const pathname = req.url.split('?')[0]
+
+    if (pathname.startsWith('/__gate/')) return gateRoute(req, res, cfg, secure, pathname)
+
+    const who = await identify(req, cfg)
+    if (!who) {
+      // A cookie that no longer names a session (expired, signed out
+      // elsewhere, taken off the list) is cleared, not sent forever.
+      const stale = parseCookies(req.headers.cookie)[SESSION_COOKIE] !== undefined
+      return signedOut(req, res, stale ? { 'set-cookie': clearSession(secure) } : {})
+    }
+    const b = await backendFor(who, cfg)
+    if (b.state !== 'ready') {
+      const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
+      if (!ok) return notStarted(req, res, b)
+    }
+    proxyHttp(req, res, { port: b.port }, {
+      proto: secure ? 'https' : 'http',
+      // The sliding expiry moved: hand the browser a cookie with a fresh
+      // Max-Age so the two run out together.
+      extraSetCookie: who.slid ? [sessionCookie(who.token, secure)] : undefined,
+      onUnreachable: () => notStarted(req, res, b),
+    })
+  }
+
+  async function handleUpgrade(req, socket, head) {
+    socket.on('error', () => {})
+    const cfg = config.get()
+    const origin = originForHost(cfg, req.headers.host)
+    if (!origin) return refuseUpgrade(socket, 403, 'Forbidden')
+    // Browsers always send Origin on a WebSocket handshake, and nothing
+    // stops a page elsewhere from opening one to us (cross-site WebSocket
+    // hijacking rides the cookie), so this one is not optional.
+    if (!cfg.origins.includes(req.headers.origin)) return refuseUpgrade(socket, 403, 'Forbidden')
+    const who = await identify(req, cfg)
+    if (!who) return refuseUpgrade(socket, 401, 'Unauthorized')
+    const b = await backendFor(who, cfg)
+    if (b.state !== 'ready' && !(await supervisor.waitReady(b.key, bootWaitMs.other))) {
+      return refuseUpgrade(socket, 503, 'Service Unavailable')
+    }
+    proxyUpgrade(req, socket, head, { port: b.port }, { proto: origin.startsWith('https:') ? 'https' : 'http' })
+  }
+
+  return {
+    startOwner,
+    /** Settles once no backend is mid-setup (a root being bootstrapped):
+     *  shutdown and the tests wait on it before removing anything. */
+    idle: () => Promise.allSettled([...settingUp.values()]),
+    /** node:http 'request' listener. */
+    request(req, res) {
+      handleRequest(req, res).catch((e) => {
+        log(`[gate] ${req.method} ${req.url}: ${e.stack ?? e.message}`)
+        if (!res.headersSent) sendText(res, 500, 'The gate hit an error. Its log says what.')
+        else res.destroy()
+      })
+    },
+    /** node:http 'upgrade' listener. */
+    upgrade(req, socket, head) {
+      handleUpgrade(req, socket, head).catch((e) => {
+        log(`[gate] upgrade ${req.url}: ${e.stack ?? e.message}`)
+        refuseUpgrade(socket, 500, 'Internal Server Error')
+      })
+    },
+  }
+}
