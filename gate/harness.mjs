@@ -98,7 +98,7 @@ export function stubSupervisor(port, { ready = true } = {}) {
     ready,
     ensure(spec) {
       specs.push(spec)
-      if (!backends.has(spec.key)) backends.set(spec.key, { key: spec.key, spec, port, failures: 0, get state() { return this._s.ready ? 'ready' : 'starting' }, _s: this })
+      if (!backends.has(spec.key)) backends.set(spec.key, { key: spec.key, spec, port, token: `token-of-${spec.key}`, failures: 0, get state() { return this._s.ready ? 'ready' : 'starting' }, _s: this })
       return backends.get(spec.key)
     },
     get(key) { return backends.get(key) ?? null },

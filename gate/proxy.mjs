@@ -4,6 +4,9 @@
 // the job is small enough that a proxy library would mostly be surface.
 //
 // What changes on the way through, and why:
+//   - X-Trail-Backend-Token carries the backend's per-spawn token
+//     (supervisor.mjs), without which the backend refuses the request. Any
+//     copy the client sent is dropped first, with the rest of X-Trail-*.
 //   - Host becomes the backend's loopback address. Backends listen on
 //     127.0.0.1 only and their own guard (crossSiteBlocked in
 //     web/vite.config.ts) refuses a Host it does not know; the gate has
@@ -92,6 +95,7 @@ export function forwardHeaders(req, target, { proto, upgrade = false }) {
   if (req.headers['transfer-encoding'] !== undefined && !upgrade) out['transfer-encoding'] = 'chunked'
   if (upgrade) delete out['content-length']
   out.host = `127.0.0.1:${target.port}`
+  if (target.token) out['x-trail-backend-token'] = target.token
   if (req.headers.host) out['x-forwarded-host'] = req.headers.host
   out['x-forwarded-proto'] = proto
   if (upgrade) {

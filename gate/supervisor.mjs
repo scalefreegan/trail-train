@@ -18,10 +18,18 @@
 // once the listener on its port is the process the gate started (lsof) — so a
 // stale Vite from a killed gate is never proxied to, whatever its port.
 //
+// Each spawn also gets a fresh random TRAIL_BACKEND_TOKEN. The gate sends it
+// as X-Trail-Backend-Token on every request it proxies (proxy.mjs) and on its
+// own health probe, and the backend refuses anything without it — so another
+// local process cannot talk to a backend behind the gate's back, and a
+// leftover backend (whose token was some other gate's) answers the probe
+// with a refusal, never "ready".
+//
 // The spawn command is injectable so the tests can supervise a tiny fake
 // backend instead of Vite.
 
 import { execFile, execFileSync, spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -44,7 +52,7 @@ export function viteCommand(checkout) {
 
 // Inherited values of these would be somebody else's (a stale shell export,
 // the gate's own test run) — every backend gets exactly the ones it should.
-const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME',
+const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME', 'TRAIL_BACKEND_TOKEN',
   'TRAIL_VITE_CACHE_DIR', 'TRAIL_CREW_SHELL']
 
 /**
@@ -181,12 +189,17 @@ function signalTree({ pids, groups }, signal) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
-/** One health probe: does anything answer HTTP below 500 on `port`? */
-function probe(port, pathName) {
+/** The header that carries a backend's per-spawn token (see the top). */
+export const BACKEND_TOKEN_HEADER = 'x-trail-backend-token'
+
+/** One health probe: does `port` answer, with a success or a redirect, a
+ *  request carrying `token`? A refusal (a backend holding some other token)
+ *  is not an answer. */
+export function probe(port, pathName, token) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: pathName, timeout: 2000, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathName, timeout: 2000, headers: { host: `127.0.0.1:${port}`, [BACKEND_TOKEN_HEADER]: token } }, (res) => {
       res.resume()
-      resolve(res.statusCode < 500)
+      resolve(res.statusCode >= 200 && res.statusCode < 400)
     })
     req.on('timeout', () => req.destroy())
     req.on('error', () => resolve(false))
@@ -233,6 +246,7 @@ export function createSupervisor({
       return crashed(b, `cannot start: 127.0.0.1:${port} is already taken by ${who} — most likely a backend left behind by a gate that was killed. Stop it (kill ${pids?.[0] ?? '<pid>'}) and this one starts by itself`)
     }
     b.port = port
+    b.token = crypto.randomBytes(32).toString('base64url')
     const { command: cmd, args, cwd } = command({ port })
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 })
     const logFile = path.join(logsDir, `${b.key}.log`)
@@ -242,7 +256,7 @@ export function createSupervisor({
     try {
       // The child writes straight into the log file; the gate never buffers
       // a chatty dev server's output in its own memory.
-      proc = spawn(cmd, args, { cwd, env: { ...b.spec.env, TRAIL_PORT: String(port) }, stdio: ['ignore', fd, fd], detached: true })
+      proc = spawn(cmd, args, { cwd, env: { ...b.spec.env, TRAIL_PORT: String(port), TRAIL_BACKEND_TOKEN: b.token }, stdio: ['ignore', fd, fd], detached: true })
     } catch (e) {
       return crashed(b, `could not spawn: ${e.message}`)
     } finally {
@@ -258,7 +272,7 @@ export function createSupervisor({
     const deadline = Date.now() + readyTimeoutMs
     let impostorLogged = false
     while (b.proc === proc && !b.exited && !b.stopping && Date.now() < deadline) {
-      if (await probe(port, healthPath)) {
+      if (await probe(port, healthPath, b.token)) {
         if (b.proc !== proc || b.exited || b.stopping) return
         // Something answers — but only the process just started (or one of
         // its own children) counts. Anything else on that port is not this
@@ -404,6 +418,8 @@ export function createSupervisor({
       get state() { return b.state },
       get port() { return b.port },
       get pid() { return b.proc?.pid ?? null },
+      /** This spawn's token, for the proxy to send on (null between spawns). */
+      get token() { return b.token ?? null },
       get lastError() { return b.lastError },
       get failures() { return b.failures },
     }

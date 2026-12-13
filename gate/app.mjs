@@ -453,7 +453,7 @@ export function createGate({
     const live = supervisor.get(b.key)
     if (live?.state !== 'ready') return notStarted(req, res, live ?? b)
     track({ ...conn, close: () => res.destroy() }, res)
-    proxyHttp(req, res, { port: live.port }, {
+    proxyHttp(req, res, { port: live.port, token: live.token }, {
       proto: secure ? 'https' : 'http',
       // The sliding expiry moved: hand the browser a cookie with a fresh
       // Max-Age so the two run out together.
@@ -484,7 +484,7 @@ export function createGate({
     if (live?.state !== 'ready') return refuseUpgrade(socket, 503, 'Service Unavailable')
     if (socket.destroyed) return
     track({ ...conn, close: () => socket.destroy() }, socket)
-    proxyUpgrade(req, socket, head, { port: live.port }, { proto: origin.startsWith('https:') ? 'https' : 'http' })
+    proxyUpgrade(req, socket, head, { port: live.port, token: live.token }, { proto: origin.startsWith('https:') ? 'https' : 'http' })
   }
 
   return {

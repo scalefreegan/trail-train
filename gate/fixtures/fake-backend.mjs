@@ -2,6 +2,8 @@
 // (--port, like vite), answers every request with its pid, port and the
 // TRAIL_* environment it was given, and can be told to misbehave.
 //
+//   TRAIL_BACKEND_TOKEN   when set, refuses (403) any request without it in
+//                         X-Trail-Backend-Token, as the real backend does
 //   GET /crash            answers, then exits 7 (a crash after being healthy)
 //   FAKE_CRASH_FIRST=n    exit 3 at once on the first n starts, counted in
 //                         the FAKE_COUNTER file (a backend that will not boot)
@@ -47,6 +49,12 @@ if (process.env.FAKE_DETACHED_PIDFILE) {
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('TRAIL_')))
 const server = http.createServer((req, res) => {
+  const token = process.env.TRAIL_BACKEND_TOKEN
+  if (token && req.headers['x-trail-backend-token'] !== token) {
+    res.writeHead(403)
+    res.end('not through the gate')
+    return
+  }
   if (req.url === '/crash') {
     res.end('bye')
     setTimeout(() => process.exit(7), 10)
