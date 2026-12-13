@@ -10,6 +10,10 @@ import { makeProjectRoot, startServer } from './launch.mjs'
  * resync or chat request reaches the server.
  */
 
+declare global {
+  interface Window { __TRAIL_GATED__?: boolean }
+}
+
 let base = ''
 let root = ''
 let stop: () => Promise<void> = async () => {}

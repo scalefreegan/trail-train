@@ -1,11 +1,15 @@
 import fs from 'node:fs/promises'
-import { test, expect, type Page } from './trail-train'
+import { test, expect, MM, type Page } from './trail-train'
 import { makeProjectRoot, startServer } from './launch.mjs'
 
 /**
  * The gated flag is in the page before the first render (window.__TRAIL_GATED__,
  * written by the dev server). The script below stands in for it.
  */
+
+declare global {
+  interface Window { __TRAIL_GATED__?: boolean }
+}
 
 let base = ''
 let root = ''
@@ -139,4 +143,32 @@ test('a tab left open reloads when someone else signs in from another', async ({
   const reloaded = page.waitForEvent('load')
   await other.evaluate(() => localStorage.setItem('trail-train.person', 'fixui-b@example.com'))
   await reloaded
+})
+
+/* Nothing on screen sends a gated person to a file or a command. */
+const FILES = /config\/|\.json|races\/|restart the dev server/
+
+test('no screen names a file to edit', async ({ page }) => {
+  const activate = async (slug: string | null) =>
+    expect((await page.request.post(`${base}/api/race/activate`, { data: { slug, mode: 'train' } })).ok()).toBe(true)
+  await behindTheGate(page)
+  await page.route('**/nutrition.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  const main = page.locator('body')
+
+  await activate(null)
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  for (const tab of ['athlete', 'goals']) {
+    await page.goto(`${base}/#/settings/${tab}`)
+    await expect(page.getByRole('tabpanel').locator('input').first()).toBeVisible()
+    await expect(main).not.toContainText(FILES)
+  }
+
+  await activate(MM.slug)
+  await page.goto(`${base}/`)
+  await page.getByRole('tab', { name: /^fuel$/i }).click()
+  await expect(page.getByText('this race has no fuel plan of its own yet')).toBeVisible()
+  await page.getByText('where these numbers come from').click()
+  await expect(page.getByText(/set in Settings → Athlete/)).toBeVisible()
+  await expect(main).not.toContainText(FILES)
 })

@@ -62,7 +62,9 @@ function mount(): void {
     root.innerHTML =
       `<header><h1>No crew data</h1>` +
       `<p class="sub">This shell was opened without an export embedded in it. ` +
-      `Run <code>node scripts/crew-export.mjs --race &lt;slug&gt;</code>, or press ` +
+      (window.__TRAIL_GATED__
+        ? `Press `
+        : `Run <code>node scripts/crew-export.mjs --race &lt;slug&gt;</code>, or press `) +
       `“export crew page” in the planner, and open the file that writes.</p></header>`;
     return;
   }
