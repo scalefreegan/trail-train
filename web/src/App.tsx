@@ -2643,6 +2643,7 @@ const CLASSIFICATION_META: Record<GCalEvent["classification"], { color: string; 
 };
 
 function RoadAhead() {
+  const gated = useGated() === true;
   const u = useUnits();
   const { currentWeek } = useStrava();
   const { data: cal, connected: calOk, missing: calMissing } = useGoogleCal();
@@ -2740,11 +2741,15 @@ function RoadAhead() {
             {calOk
               ? `${cal!.summary.upcoming_events} events · ${cal!.summary.races_upcoming} race${cal!.summary.races_upcoming === 1 ? "" : "s"} · ${cal!.summary.travel_days_upcoming.length} travel days · ${cal!.summary.childcare_days_upcoming?.length ?? 0} kid days`
               : calMissing ? "calendar not connected" : "loading calendar…"}
-            {calOk && isStale(cal!.fetched_at, 26) && (
+            {calOk && isStale(cal!.fetched_at, 26) && (gated ? (
+              <a href="#/settings/connections/google" style={{ color: "var(--ember)" }} title="the calendar sync has been failing — reconnect Google Calendar in Settings → Connections, then resync from the top bar">
+                {" "}· snapshot from {relativeAgo(new Date(cal!.fetched_at).getTime())} — reconnect google
+              </a>
+            ) : (
               <span style={{ color: "var(--ember)" }} title="the calendar sync step has been failing — likely an expired Google token; run `node scripts/sync-google-cal.mjs --auth` to reconnect">
                 {" "}· snapshot from {relativeAgo(new Date(cal!.fetched_at).getTime())} — reauth google
               </span>
-            )}
+            ))}
             {" — plan "}
             <span style={{ color: live ? "var(--pine)" : "var(--mist-mute)" }}>
               {live
