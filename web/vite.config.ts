@@ -179,6 +179,32 @@ function gatedFlag(): Plugin {
   }
 }
 
+/* Where /api/race-intake/upload saves, and the only places a request may
+   name a file for the server to copy (raceCreateApi, raceRefreshApi,
+   raceIntakeApi). The owner's: os.tmpdir() as always, plus /tmp and the
+   repo. A friend's: <root>/.trail/uploads only — every backend runs as the
+   owner's macOS user with one shared tmp dir, which also holds the owner's
+   and other people's files. */
+function uploadDir(projectRoot: string): string {
+  if (!FRIEND) return os.tmpdir()
+  const dir = path.join(projectRoot, '.trail', 'uploads')
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return dir
+}
+/** A predicate: is `p` (realpath'd) a file this backend may read for an
+    upload? A missing file and a forbidden one both answer false, so the
+    caller's single error says nothing about what exists where. */
+function uploadReadable(projectRoot: string): (p: string) => boolean {
+  const roots = (FRIEND
+    ? [uploadDir(projectRoot)]
+    : [os.tmpdir(), '/tmp', '/private/tmp', projectRoot]
+  ).map(realOrSelf)
+  return (p: string): boolean => {
+    let real: string
+    try { real = fs.realpathSync(p) } catch { return false }
+    return roots.some((root) => real === root || real.startsWith(root + path.sep))
+  }
+}
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -1841,14 +1867,7 @@ function raceCreateApi(): Plugin {
   const BODY_MAX_BYTES = 64 * 1024
   /* Same rule as the intake's uploads: a path the server will read has to be
      under a directory the upload endpoint writes to, or inside the repo. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
   type QuickCreate = (opts: Record<string, unknown>) => Promise<{
     slug: string
     dir: string
@@ -1914,7 +1933,7 @@ function raceCreateApi(): Plugin {
             return
           }
           if (!insideSafeRoot(gpxPath)) {
-            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload (or inside the project): ${gpxPath}` })
+            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${gpxPath}` })
             return
           }
         }
@@ -2672,7 +2691,8 @@ function nutritionFile(): Plugin {
      POST /api/race-intake/build — { slug } → stage 2 (raceBuildApi below).
      POST /api/race-intake/plan — { slug } → stage 3 (racePlanApi below).
      POST /api/race-intake/upload — raw file bytes plus an `X-Filename` header,
-       saved under os.tmpdir(); answers { name, path } to hand to the intake.
+       saved under uploadDir() (os.tmpdir(), or a friend's <root>/.trail/uploads);
+       answers { name, path } to hand to the intake.
        Raw body rather than multipart on purpose: multipart needs a parser
        dependency, and this endpoint carries exactly one file and no fields.
      POST /api/race-intake — { site_url, extra_urls[], year, uploads[], notes,
@@ -2975,14 +2995,7 @@ function raceRefreshApi(): Plugin {
   const BODY_MAX_BYTES = 1024 * 1024
   /* The same pin raceIntakeApi puts on upload paths: a POST must not be able
      to name any file on the disk for the intake to copy into a race folder. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
 
   type RefreshMod = {
     runRefresh: (opts: Record<string, unknown>) => Promise<{ slug: string; dir: string; shadow: string; diff: Record<string, unknown> }>
@@ -3042,7 +3055,7 @@ function raceRefreshApi(): Plugin {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
           if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload (or inside the project): ${up.path}` })
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}` })
             return
           }
           uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
@@ -3175,14 +3188,7 @@ function raceIntakeApi(): Plugin {
      to the dirs the upload endpoint writes to (plus the repo, for a file the
      owner already keeps in the project). Without this, a POST could ask the
      server to copy any file on the disk into a race folder. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
 
   const readBody = async (req: IncomingMessage, limit: number): Promise<Buffer | null> => {
     const chunks: Buffer[] = []
@@ -3226,7 +3232,7 @@ function raceIntakeApi(): Plugin {
         try {
           // One dir per upload: two manuals named manual.pdf must not collide,
           // and the intake copies out of here rather than moving.
-          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-train-intake-upload-'))
+          const dir = fs.mkdtempSync(path.join(uploadDir(projectRoot), 'trail-train-intake-upload-'))
           const dest = path.join(dir, name)
           fs.writeFileSync(dest, body)
           json(res, 200, { name, path: dest, bytes: body.byteLength })
@@ -3264,7 +3270,7 @@ function raceIntakeApi(): Plugin {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
           if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload (or inside the project): ${up.path}` })
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}` })
             return
           }
           uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
