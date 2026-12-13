@@ -1,11 +1,13 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
 import { agentSpawn, ASK_OWNER, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
 
@@ -134,6 +136,60 @@ const FRIEND_FS = {
 
 /** True when `p` is `dir` or inside it, both taken as plain absolute paths. */
 const isInside = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + path.sep)
+
+/* TRAIL_BACKEND_TOKEN — set by the gate, a fresh random value per backend
+   spawn (gate/supervisor.mjs). The gate sends it as x-trail-backend-token on
+   every request and WebSocket upgrade it proxies (and drops a client's copy),
+   so with it set this backend answers nobody but the gate: anything else on
+   the machine that finds the port, or a backend left over from an earlier
+   spawn, gets 403 — a 4xx, which the gate's health probe never counts as
+   ready.
+
+   The check sits on the HTTP server's own emit, not in a middleware: Vite
+   installs some middlewares (CORS preflights among them) before any
+   plugin's, and its HMR WebSocket listens on 'upgrade' directly. Wrapping
+   emit puts the check in front of every request and every upgrade,
+   whatever registered first. Compared in constant time (SHA-256 of both
+   sides, then timingSafeEqual). Unset or blank: nothing is installed. */
+const BACKEND_TOKEN = (process.env.TRAIL_BACKEND_TOKEN ?? '').trim()
+const BACKEND_TOKEN_HEADER = 'x-trail-backend-token'
+const sha256 = (s: string): Buffer => crypto.createHash('sha256').update(s).digest()
+function fromGate(req: IncomingMessage): boolean {
+  const got = req.headers[BACKEND_TOKEN_HEADER]
+  return typeof got === 'string' && crypto.timingSafeEqual(sha256(got), sha256(BACKEND_TOKEN))
+}
+function backendToken(): Plugin {
+  return {
+    name: 'trail-train-backend-token',
+    apply: 'serve',
+    configureServer(server) {
+      if (!BACKEND_TOKEN) return
+      const refuse = (res: ServerResponse) => {
+        res.statusCode = 403
+        res.setHeader('content-type', 'text/plain')
+        res.end('forbidden')
+      }
+      const httpServer = server.httpServer
+      if (!httpServer) {
+        // (middleware mode — not how any backend runs; the best place left)
+        server.middlewares.use((req, res, next) => { if (fromGate(req)) next(); else refuse(res) })
+        return
+      }
+      const emit = httpServer.emit as (this: unknown, event: string | symbol, ...args: unknown[]) => boolean
+      httpServer.emit = function (this: typeof httpServer, event: string | symbol, ...args: unknown[]): boolean {
+        if (event === 'request' && !fromGate(args[0] as IncomingMessage)) {
+          refuse(args[1] as ServerResponse)
+          return true
+        }
+        if (event === 'upgrade' && !fromGate(args[0] as IncomingMessage)) {
+          ;(args[1] as Duplex).end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+          return true
+        }
+        return emit.call(this, event, ...args)
+      } as typeof httpServer.emit
+    },
+  }
+}
 
 /* First middleware on a friend's backend, ahead of everything Vite adds: a
    request whose path names the owner's data — however it is spelled — is a
@@ -3697,9 +3753,10 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
-  // friendStaticGuard is FIRST: on a friend's backend it has to see every
-  // request before any other middleware, Vite's own included (see its note).
-  plugins: [friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  // backendToken guards the HTTP server itself (see its note); friendStaticGuard
+  // is the first middleware: on a friend's backend it has to see every request
+  // before any other plugin's or Vite's own (see its note).
+  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a
