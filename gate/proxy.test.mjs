@@ -107,3 +107,17 @@ test('a WebSocket handshake carrying a body is refused', async (t) => {
   assert.deepEqual(statuses(out), [400])
   assert.equal(g.backend.seen.filter((s) => s.upgrade).length, 0)
 })
+
+test('every proxied request and upgrade carries the backend\'s token; a client\'s own copy never gets through', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn()
+  const r = await g.call({ path: '/x', headers: { cookie: `tt_session=${session}`, 'sec-fetch-mode': 'cors', 'x-trail-backend-token': 'forged', connection: 'keep-alive, x-trail-backend-token' } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.headers['x-trail-backend-token'], 'token-of-owner', 'the gate\'s, not the client\'s')
+  const out = await raw(g.port,
+    `GET /ws HTTP/1.1\r\nHost: ${g.hostHeader}\r\nOrigin: ${g.local}\r\nCookie: tt_session=${session}\r\n` +
+    'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Trail-Backend-Token: forged\r\n\r\n', 300)
+  assert.deepEqual(statuses(out), [101])
+  const up = g.backend.seen.find((s) => s.upgrade)
+  assert.equal(up.headers['x-trail-backend-token'], 'token-of-owner')
+})

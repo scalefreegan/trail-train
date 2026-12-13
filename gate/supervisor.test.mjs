@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { validateConfig } from './config.mjs'
-import { backendSpec, createSupervisor, viteCommand } from './supervisor.mjs'
+import { backendSpec, createSupervisor, probe, viteCommand } from './supervisor.mjs'
 import { CLIENT_ID, OWNER, TAILNET, tmpDir } from './testkit.mjs'
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-backend.mjs')
@@ -27,7 +27,8 @@ async function until(what, fn, ms = 5000) {
   }
   assert.fail(`timed out waiting for ${what}`)
 }
-const getJson = async (port, p = '/') => (await fetch(`http://127.0.0.1:${port}${p}`)).json()
+/** Ask a supervised backend directly, carrying its token as the gate would. */
+const getJson = async (b, p = '/') => (await fetch(`http://127.0.0.1:${b.port}${p}`, { headers: { 'x-trail-backend-token': b.token } })).json()
 
 function supervise(t, logsDir, extra = {}) {
   const logs = []
@@ -53,7 +54,7 @@ test('a backend starts, is health-waited, gets its environment, logs to logs/<ke
   assert.equal(b.state, 'ready')
   assert.equal(fs.readFileSync(path.join(home, 'starts'), 'utf8').length, 1, 'ensure is idempotent per key: one process')
 
-  const seen = await getJson(b.port)
+  const seen = await getJson(b)
   assert.deepEqual(seen.env, {
     TRAIL_GATED: '1',
     TRAIL_ALLOWED_ORIGINS: `http://localhost:38100,${TAILNET}`,
@@ -62,7 +63,11 @@ test('a backend starts, is health-waited, gets its environment, logs to logs/<ke
     TRAIL_AGENT_DAILY_CAP: '3',
     TRAIL_VITE_CACHE_DIR: '/r/root/.trail/vite-cache',
     TRAIL_PORT: String(b.port),
+    TRAIL_BACKEND_TOKEN: b.token,
   })
+  assert.match(b.token, /^[A-Za-z0-9_-]{43}$/, '32 random bytes')
+  const without = await fetch(`http://127.0.0.1:${b.port}/`)
+  assert.equal(without.status, 403, 'the backend itself refuses a request that did not come through the gate')
   const log = fs.readFileSync(path.join(home, 'logs', 'a1b2c3d4e5f6.log'), 'utf8')
   assert.match(log, /gate: starting backend "a1b2c3d4e5f6" on 127\.0\.0\.1:\d+ \(root \/r\/root\)/)
   await until('the backend\'s own output in its log', () => fs.readFileSync(path.join(home, 'logs', 'a1b2c3d4e5f6.log'), 'utf8').includes('fake backend listening'))
@@ -82,11 +87,11 @@ test('a crash is restarted with backoff, on a fresh port, and comes back ready',
   const { sup, logs } = supervise(t, path.join(home, 'logs'))
   const b = sup.ensure(backendSpec({ key: 'abcabcabcabc', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH } }))
   assert.equal(await sup.waitReady(b.key, 5000), true)
-  const before = await getJson(b.port)
-  await fetch(`http://127.0.0.1:${b.port}/crash`).then((r) => r.text())
+  const before = await getJson(b)
+  await fetch(`http://127.0.0.1:${b.port}/crash`, { headers: { 'x-trail-backend-token': b.token } }).then((r) => r.text())
   await until('the crash to be noticed', () => b.state !== 'ready')
   assert.equal(await sup.waitReady(b.key, 5000), true)
-  const after = await getJson(b.port)
+  const after = await getJson(b)
   assert.notEqual(after.pid, before.pid, 'a new process')
   assert.equal(b.failures, 1)
   assert.ok(logs.some((m) => /exited \(code 7\); restarting in 50 ms/.test(m)), logs.join('\n'))
@@ -148,7 +153,7 @@ test('a fixed port already taken is reported with the pid holding it, never coun
   assert.notEqual(b.state, 'ready', 'the leftover is not this person\'s app')
   await new Promise((r) => { stale.closeAllConnections?.(); stale.close(r) })
   assert.equal(await sup.waitReady('owner', 5000), true)
-  const seen = await getJson(port)
+  const seen = await getJson(b)
   assert.equal(seen.port, port, 'the backend the supervisor started answers there now')
   assert.equal(seen.pid, b.pid)
 })
@@ -171,8 +176,29 @@ test('something else answering on a backend\'s port never makes it ready', async
   assert.equal(await sup.waitReady(b.key, 50), false)
 })
 
+test('each spawn has a token of its own, and a listener that refuses it is not ready', async (t) => {
+  const home = await tmpDir(t)
+  const { sup } = supervise(t, path.join(home, 'logs'))
+  const b = sup.ensure(backendSpec({ key: 'abcabc000002', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH } }))
+  assert.equal(await sup.waitReady(b.key, 5000), true, 'the health probe carries the token')
+  const first = b.token
+  await fetch(`http://127.0.0.1:${b.port}/crash`, { headers: { 'x-trail-backend-token': first } }).then((r) => r.text())
+  await until('the crash to be noticed', () => b.state !== 'ready')
+  assert.equal(await sup.waitReady(b.key, 5000), true)
+  assert.notEqual(b.token, first, 'a restart is a new token')
+  assert.equal((await getJson(b)).env.TRAIL_BACKEND_TOKEN, b.token)
+
+  // A leftover backend holds some other gate's token: it answers, but only
+  // with a refusal.
+  const other = http.createServer((q, r) => { r.statusCode = q.headers['x-trail-backend-token'] === 'theirs' ? 200 : 403; r.end() })
+  await new Promise((r) => other.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => other.close(r)))
+  assert.equal(await probe(other.address().port, '/', 'theirs'), true)
+  assert.equal(await probe(other.address().port, '/', 'ours'), false)
+})
+
 test('the owner\'s backend runs on the checkout with machine-level stores and no cap; inherited TRAIL_* never leak in', () => {
-  const inherited = { PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json', TRAIL_VITE_CACHE_DIR: '/stale/cache', TRAIL_CREW_SHELL: '/stale/crew.html' }
+  const inherited = { TRAIL_BACKEND_TOKEN: 'stale', PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json', TRAIL_VITE_CACHE_DIR: '/stale/cache', TRAIL_CREW_SHELL: '/stale/crew.html' }
   const owner = backendSpec({ key: 'owner', owner: true, config, dailyAgentRuns: null, crewShell: '/gate/crew-shell/crew.html', baseEnv: inherited })
   assert.equal(owner.port, 38110, 'the owner\'s fixed port from gate.json')
   assert.deepEqual(owner.env, {
