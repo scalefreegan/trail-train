@@ -171,3 +171,10 @@ export function redirect(res, location, headers = {}) {
   res.writeHead(302, { ...BASE_HEADERS, location, 'content-length': 0, ...headers })
   res.end()
 }
+
+/** 303: "the thing is done, now GET this" — after an OAuth callback, so a
+ *  reload of the landing page never replays the callback. */
+export function seeOther(res, location, headers = {}) {
+  res.writeHead(303, { ...BASE_HEADERS, location, 'content-length': 0, ...headers })
+  res.end()
+}

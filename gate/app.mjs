@@ -6,7 +6,8 @@
 //   1. Host must be one of gate.json's origins — before anything else reads
 //      the request, so a DNS-rebinding page never even reaches the cookies.
 //   2. A state-changing method must come from one of those origins (CSRF).
-//   3. /__gate/* is the gate's own: sign-in, sign-out, "who am I", pages.
+//   3. /__gate/* is the gate's own: sign-in, sign-out, "who am I", pages,
+//      and connecting Strava / Oura / Google Calendar (connect.mjs).
 //   4. Everything else needs a live session whose email is STILL on the
 //      allowlist (checked on every request, so an edit to gate.json locks a
 //      person out at once), and is proxied to that person's own backend.
@@ -17,19 +18,22 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { accessFor, normEmail, originForHost } from './config.mjs'
+import { PROVIDERS, createConnector } from './connect.mjs'
 import { SignInError } from './google.mjs'
 import {
   NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
-  readBody, redirect, safeNext, sendHtml, sendJson, sendText, serializeCookie,
+  readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
 } from './http-util.mjs'
-import { LOGIN_CSP, PAGE_CSP, loginPage, notInvitedPage, startingPage } from './pages.mjs'
+import { LOGIN_CSP, PAGE_CSP, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
 import { proxyHttp, proxyUpgrade, refuseUpgrade } from './proxy.mjs'
-import { ensureRoot } from './roots.mjs'
+import { ensureRoot, personPaths } from './roots.mjs'
 import { SESSION_TTL_MS } from './store.mjs'
 import { backendSpec } from './supervisor.mjs'
 
 const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const NONCE_TTL_S = 30 * 60
+/** /__gate/connect/<svc> and /__gate/connect/<svc>/callback. */
+const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 /** The owner's backend is one process however many sessions the owner has. */
 export const OWNER_KEY = 'owner'
 
@@ -49,6 +53,7 @@ const STATIC = {
  *   throttle?: ReturnType<typeof createThrottle>,
  *   bootWaitMs?: {navigation: number, other: number},
  *   log?: (m: string) => void,
+ *   connector?: ReturnType<typeof createConnector>,
  * }} deps
  */
 export function createGate({
@@ -56,6 +61,7 @@ export function createGate({
   throttle = createThrottle(),
   bootWaitMs = { navigation: 1500, other: 15_000 },
   log = (m) => console.error(m),
+  connector = createConnector({ log }),
 }) {
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
 
@@ -189,7 +195,48 @@ export function createGate({
         who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
     }
 
+    if (get && pathname === '/__gate/connections') {
+      const who = await identify(req, cfg)
+      if (!who) return sendJson(res, 401, { code: 'signed_out', error: 'Sign in to Trail Train.' })
+      return sendJson(res, 200, await connector.status(connectionOwner(who)), slidCookie(who, secure))
+    }
+
+    // GET only, not HEAD: starting a flow leaves state behind.
+    const connect = req.method === 'GET' && pathname.match(CONNECT_PATH)
+    if (connect && Object.hasOwn(PROVIDERS, connect[1])) {
+      return connectRoute(req, res, cfg, secure, { svc: connect[1], isCallback: !!connect[2], query })
+    }
+
     return sendJson(res, 404, { code: 'not_found', error: 'No such gate page.' })
+  }
+
+  const slidCookie = (who, secure) => (who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
+
+  /** Whose tokens a connect writes: the machine's own for the owner (the
+   *  connector knows where that is), the person's secrets home otherwise. */
+  const connectionOwner = (who) => who.access.owner
+    ? { key: OWNER_KEY, owner: true }
+    : { key: who.user.id, owner: false, secrets: personPaths(home, who.user.id).secrets }
+
+  /** GET /__gate/connect/<svc>[/callback] — see connect.mjs. */
+  async function connectRoute(req, res, cfg, secure, { svc, isCallback, query }) {
+    const who = await identify(req, cfg)
+    if (!who) return signedOut(req, res)
+    const headers = slidCookie(who, secure)
+    const person = connectionOwner(who)
+    if (isCallback) {
+      const r = await connector.callback({ svc, token: who.token, query, who: person })
+      return seeOther(res, r.location, headers)
+    }
+    // handleRequest has matched Host against gate.json, so this is the
+    // configured origin the person is actually using.
+    const origin = originForHost(cfg, req.headers.host)
+    const r = await connector.start({ svc, token: who.token, origin })
+    if (r.unavailable) {
+      return sendHtml(res, 503, connectUnavailablePage({ name: PROVIDERS[svc].name, svc, owner: person.owner, problem: r.unavailable }),
+        { 'content-security-policy': PAGE_CSP, ...headers })
+    }
+    return redirect(res, r.location, headers)
   }
 
   /** POST /__gate/google { credential, next } — Google's ID token in, a session out. */

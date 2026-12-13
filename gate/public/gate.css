@@ -1,5 +1,5 @@
 /* The gate's pages, in the app's own palette (web/src/index.css): pre-dawn
-   trailhead, headlamp amber on spruce black. Kept to what three small
+   trailhead, headlamp amber on spruce black. Kept to what four small
    screens need. */
 :root {
   --night: #0c110e;
@@ -92,3 +92,10 @@ a { color: var(--lamp); }
 .pulse span:nth-child(3) { animation-delay: 0.4s; }
 @keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse span { animation: none; opacity: 0.6; } }
+
+/* File names on the "not set up yet" page: long, so they may break anywhere. */
+code {
+  font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--mist);
+  overflow-wrap: anywhere;
+}

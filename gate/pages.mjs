@@ -1,5 +1,6 @@
-// The gate's own pages: sign-in, "invite-only", and "starting your app".
-// Static HTML strings, no framework — they are three screens, and the
+// The gate's own pages: sign-in, "invite-only", "starting your app", and
+// "not set up yet" for a Connect button the owner has no app credentials for.
+// Static HTML strings, no framework — they are four screens, and the
 // sign-in page in particular should load in one round trip before Google's
 // script does. Styling lives in public/gate.css and behaviour in
 // public/login.js, so the Content-Security-Policy can forbid inline script
@@ -109,5 +110,28 @@ export function startingPage({ slow = false } = {}) {
       ? 'This is taking longer than usual. The page keeps trying on its own.'
       : 'Your Trail Train is waking up. This page reloads by itself in a moment.'}</p>
 <p class="pulse" aria-hidden="true"><span></span><span></span><span></span></p>`,
+  })
+}
+
+/**
+ * Connect was pressed, but the owner has not set this provider up: their
+ * machine-level file has no app credentials. Names the file either way. The
+ * owner can fix it, and anyone else can tell the owner exactly what is
+ * missing.
+ * @param {{name: string, svc: string, owner: boolean,
+ *   problem: {file: string, problem: string, env?: string[]}}} p
+ */
+export function connectUnavailablePage({ name, svc, owner, problem }) {
+  const where = `<code>${esc(problem.file)}</code> ${esc(problem.problem)}`
+  const env = problem.env?.length
+    ? ` (or set ${problem.env.map((k) => `<code>${esc(k)}</code>`).join(' and ')} where the gate runs)`
+    : ''
+  return shell({
+    title: `${name} is not set up · Trail Train`,
+    body: `<h1>${esc(name)} is not set up yet</h1>
+<p class="lede">${owner
+      ? `Connecting needs this Trail Train's own ${esc(name)} app credentials, and ${where}.`
+      : `This Trail Train's owner has not set ${esc(name)} up yet — ask them to. (On their Mac, ${where}.)`}</p>
+${owner ? `<p>Put the app's <code>clientId</code> and <code>clientSecret</code> there${env}, then try again.</p>\n` : ''}<p><a class="button" href="/#/settings/connections/${esc(svc)}">Back to settings</a></p>`,
   })
 }
