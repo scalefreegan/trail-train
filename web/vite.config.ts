@@ -7,7 +7,7 @@ import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
-import { agentSpawn, ASK_OWNER, isFriendBackend, parseGated, parsePort } from './backend-env.ts'
+import { agentSpawn, ASK_OWNER, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -79,6 +79,29 @@ const GATED = parseGated(process.env.TRAIL_GATED)
 // narrows what a backend serves, spawns or reads keys off this one flag; the
 // owner's backend and the ungated app are untouched by it.
 const FRIEND = isFriendBackend(process.env)
+// TRAIL_VITE_CACHE_DIR: the gate gives each friend's backend its own Vite
+// dependency cache, so two dev servers never re-optimize one directory at
+// once. Unset, Vite's default (web/node_modules/.vite) as always.
+const VITE_CACHE_DIR = (() => {
+  const { dir, warning } = parseCacheDir(process.env.TRAIL_VITE_CACHE_DIR)
+  if (warning) console.warn(warning)
+  return dir
+})()
+/* window.__TRAIL_GATED__ — set in the served page when this backend runs
+   behind the gate (TRAIL_GATED=1), so the app knows before its first fetch
+   that it must not print terminal instructions. Nothing at all otherwise,
+   and never in a build. */
+function gatedFlag(): Plugin {
+  return {
+    name: 'trail-train-gated-flag',
+    apply: 'serve',
+    transformIndexHtml() {
+      if (!GATED) return
+      return [{ tag: 'script', children: 'window.__TRAIL_GATED__=true', injectTo: 'head-prepend' }]
+    },
+  }
+}
+
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -3569,7 +3592,7 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
-  plugins: [react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  plugins: [gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a
@@ -3577,6 +3600,9 @@ export default defineConfig({
   // real snapshots to the page. Identical to vite's default (<root>/public)
   // whenever the variable is unset.
   publicDir: path.join(PROJECT_ROOT, 'web', 'public'),
+  // A friend's backend has its own dependency cache (TRAIL_VITE_CACHE_DIR,
+  // above); everyone else keeps Vite's default.
+  ...(VITE_CACHE_DIR ? { cacheDir: VITE_CACHE_DIR } : {}),
   // Two entries. index.html is the app; crew.html is the crew export's shell
   // (PRD v2 §5) — built here so `npm run build` type-checks and bundles it
   // like everything else, and built AGAIN as one inlined file by
