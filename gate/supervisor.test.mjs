@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -59,6 +60,7 @@ test('a backend starts, is health-waited, gets its environment, logs to logs/<ke
     TRAIL_PROJECT_ROOT: '/r/root',
     TRAIL_SECRETS_HOME: '/r/secrets',
     TRAIL_AGENT_DAILY_CAP: '3',
+    TRAIL_VITE_CACHE_DIR: '/r/root/.trail/vite-cache',
     TRAIL_PORT: String(b.port),
   })
   const log = fs.readFileSync(path.join(home, 'logs', 'a1b2c3d4e5f6.log'), 'utf8')
@@ -112,9 +114,66 @@ test('a stop during the backoff wait means no restart', async (t) => {
   assert.equal(fs.readFileSync(counter, 'utf8').length, 1, 'never started again')
 })
 
+test('stopping a backend takes its detached runs with it — their own session and group, SIGTERM ignored, children and all', async (t) => {
+  const home = await tmpDir(t)
+  const { sup } = supervise(t, path.join(home, 'logs'), { stopGraceMs: 300 })
+  const pidFile = path.join(home, 'run.pids')
+  const b = sup.ensure(backendSpec({ key: 'c0ffee000001', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH, FAKE_DETACHED_PIDFILE: pidFile } }))
+  assert.equal(await sup.waitReady(b.key, 5000), true)
+  await until('the detached run to be under way', () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').includes(' '))
+  const [run, child] = fs.readFileSync(pidFile, 'utf8').split(' ').map(Number)
+  t.after(() => { for (const p of [run, child]) try { process.kill(p, 'SIGKILL') } catch { /* gone, as it should be */ } })
+  assert.ok(alive(run) && alive(child))
+  await sup.stop(b.key)
+  await until('the detached run to be gone', () => !alive(run))
+  await until('and what it started', () => !alive(child))
+})
+
+/** A server in this process standing in for something left on a port. */
+async function squatter(t, port = 0) {
+  const srv = http.createServer((_q, r) => r.end('{"stale":true}'))
+  await new Promise((r) => srv.listen(port, '127.0.0.1', r))
+  t.after(() => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()) }))
+  return srv
+}
+
+test('a fixed port already taken is reported with the pid holding it, never counted ready, and used once it is free', async (t) => {
+  const home = await tmpDir(t)
+  const stale = await squatter(t)
+  const port = stale.address().port
+  const { sup, logs } = supervise(t, path.join(home, 'logs'))
+  const b = sup.ensure({ key: 'owner', port, env: { PATH: process.env.PATH } })
+  await until('the clash to be logged', () => logs.some((m) => m.includes(`127.0.0.1:${port} is already taken by pid ${process.pid}`)))
+  await new Promise((r) => setTimeout(r, 400))
+  assert.notEqual(b.state, 'ready', 'the leftover is not this person\'s app')
+  await new Promise((r) => { stale.closeAllConnections?.(); stale.close(r) })
+  assert.equal(await sup.waitReady('owner', 5000), true)
+  const seen = await getJson(port)
+  assert.equal(seen.port, port, 'the backend the supervisor started answers there now')
+  assert.equal(seen.pid, b.pid)
+})
+
+test('something else answering on a backend\'s port never makes it ready', async (t) => {
+  const home = await tmpDir(t)
+  const logs = []
+  // The port is free when picked; something else grabs it before the
+  // backend (which here never listens at all) gets to.
+  const command = ({ port }) => {
+    squatter(t, port)
+    return { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: home }
+  }
+  const sup = createSupervisor({ logsDir: path.join(home, 'logs'), command, stopGraceMs: 200, log: (m) => logs.push(m) })
+  t.after(() => sup.stopAll())
+  const b = sup.ensure({ key: 'abcdef000001', port: null, env: { PATH: process.env.PATH } })
+  await until('the impostor to be noticed', () => logs.some((m) => /something else answers on 127\.0\.0\.1:\d+, not the process just started/.test(m)))
+  await new Promise((r) => setTimeout(r, 400))
+  assert.equal(b.state, 'starting')
+  assert.equal(await sup.waitReady(b.key, 50), false)
+})
+
 test('the owner\'s backend runs on the checkout with machine-level stores and no cap; inherited TRAIL_* never leak in', () => {
-  const inherited = { PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json' }
-  const owner = backendSpec({ key: 'owner', owner: true, config, dailyAgentRuns: null, baseEnv: inherited })
+  const inherited = { PATH: '/bin', HOME: '/Users/owner', TRAIL_PROJECT_ROOT: '/stale/export', TRAIL_SECRETS_HOME: '/stale', TRAIL_AGENT_DAILY_CAP: '0', TRAIL_ALLOWED_ORIGINS: 'http://evil.example', TRAIL_GATE_HOME: '/x', TRAIL_FAKE_AGENT: '/keep/me.json', TRAIL_VITE_CACHE_DIR: '/stale/cache', TRAIL_CREW_SHELL: '/stale/crew.html' }
+  const owner = backendSpec({ key: 'owner', owner: true, config, dailyAgentRuns: null, crewShell: '/gate/crew-shell/crew.html', baseEnv: inherited })
   assert.equal(owner.port, 38110, 'the owner\'s fixed port from gate.json')
   assert.deepEqual(owner.env, {
     PATH: '/bin', HOME: '/Users/owner', TRAIL_FAKE_AGENT: '/keep/me.json',
@@ -124,6 +183,10 @@ test('the owner\'s backend runs on the checkout with machine-level stores and no
   assert.equal(friend.port, null, 'an ephemeral port, picked at each start')
   assert.equal(friend.env.TRAIL_AGENT_DAILY_CAP, '7', 'the default cap when the person has none of their own')
   assert.equal(friend.env.HOME, '/Users/owner', 'HOME stays: `claude -p` runs on the owner\'s account by design')
+  assert.equal(friend.env.TRAIL_VITE_CACHE_DIR, '/r/.trail/vite-cache', 'a Vite dependency cache of their own, not the checkout\'s')
+  assert.equal(friend.env.TRAIL_CREW_SHELL, undefined, 'no shell built, none passed — never the inherited one')
+  const withShell = backendSpec({ key: 'a1', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, crewShell: '/gate/crew-shell/crew.html', baseEnv: inherited })
+  assert.equal(withShell.env.TRAIL_CREW_SHELL, '/gate/crew-shell/crew.html')
   assert.throws(() => backendSpec({ key: 'a1', owner: false, config, dailyAgentRuns: 1 }), /root and secrets/)
 })
 

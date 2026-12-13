@@ -7,6 +7,10 @@
 //                         the FAKE_COUNTER file (a backend that will not boot)
 //   FAKE_CHILD_PIDFILE=p  spawn a long-lived child and write its pid to p
 //                         (a coach run in flight, for the process-group kill)
+//   FAKE_DETACHED_PIDFILE=p  spawn a long-lived child the way the app spawns
+//                         `claude` (detached: its own session and group), which
+//                         spawns one of its own and ignores SIGTERM; write
+//                         "<child> <grandchild>" to p
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -27,6 +31,18 @@ if (starts && starts <= Number(process.env.FAKE_CRASH_FIRST ?? 0)) {
 if (process.env.FAKE_CHILD_PIDFILE) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   fs.writeFileSync(process.env.FAKE_CHILD_PIDFILE, String(child.pid))
+}
+
+if (process.env.FAKE_DETACHED_PIDFILE) {
+  const file = process.env.FAKE_DETACHED_PIDFILE
+  const run = `
+    const { spawn } = require('node:child_process')
+    process.on('SIGTERM', () => {})
+    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    require('node:fs').writeFileSync(${JSON.stringify(file)}, process.pid + ' ' + g.pid)
+    setInterval(() => {}, 1000)
+  `
+  spawn(process.execPath, ['-e', run], { stdio: 'ignore', detached: true }).unref()
 }
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('TRAIL_')))

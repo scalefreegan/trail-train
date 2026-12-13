@@ -15,8 +15,14 @@
 //   - not expired (a minute of clock skew allowed)
 //   - email_verified is literally true — the allowlist is by email, so an
 //     unverified address is a claim anybody could make
-//   - nonce equals the one this gate issued the page (tt_nonce cookie), so a
-//     token lifted from somewhere else cannot be replayed into a session
+//   - nonce equals the one this gate issued the page (tt_nonce cookie)
+//
+// The cookie alone proves little: a script sets whatever cookie it likes,
+// and the nonce is readable in the token itself. What makes a lifted token
+// useless is the gate's own record (createNonces below): every nonce it
+// issued, for half an hour, usable once. The sign-in POST must carry one
+// that is still outstanding, and spends it — so a credential signs in once,
+// and a captured one replays into nothing.
 
 import crypto from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
@@ -33,6 +39,42 @@ export class SignInError extends Error {
   constructor(code, message) {
     super(message)
     this.code = code
+  }
+}
+
+/**
+ * The nonces this gate has handed login pages and not yet seen used. Memory
+ * only: a gate restart forgets them, and a page from before it says "reload".
+ * Capped so loading the login page in a loop cannot grow the gate's memory —
+ * past the cap the oldest go first, and an expired one is never accepted.
+ * @param {{ttlMs?: number, max?: number, clock?: () => number}} [o]
+ */
+export function createNonces({ ttlMs = 30 * 60_000, max = 10_000, clock = Date.now } = {}) {
+  /** nonce -> expiresAt; a Map keeps issue order, so the first key is the oldest. */
+  const issued = new Map()
+  return {
+    ttlMs,
+    /** A fresh nonce for one login page. */
+    issue() {
+      const now = clock()
+      // Issued in expiry order, so the expired ones are all at the front.
+      for (const [n, expiresAt] of issued) {
+        if (expiresAt > now) break
+        issued.delete(n)
+      }
+      const nonce = crypto.randomBytes(24).toString('base64url')
+      issued.set(nonce, now + ttlMs)
+      while (issued.size > max) issued.delete(issued.keys().next().value)
+      return nonce
+    },
+    /** True once per issued, unexpired nonce; it is spent either way. */
+    spend(nonce) {
+      if (typeof nonce !== 'string' || !issued.has(nonce)) return false
+      const expiresAt = issued.get(nonce)
+      issued.delete(nonce)
+      return expiresAt > clock()
+    },
+    get size() { return issued.size },
   }
 }
 

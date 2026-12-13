@@ -82,7 +82,7 @@ test('cookies: parsed, serialized with the session flags, and the gate\'s stripp
   assert.equal(stripGateCookies(undefined), null)
 })
 
-test('forwarded headers: loopback Host, no hop-by-hop, X-Forwarded-* replaced not trusted', () => {
+test('forwarded headers: loopback Host, no hop-by-hop but a chunked body stays chunked, X-Forwarded-* replaced not trusted', () => {
   const req = {
     headers: {
       host: 'trail.example-tailnet.ts.net',
@@ -102,6 +102,9 @@ test('forwarded headers: loopback Host, no hop-by-hop, X-Forwarded-* replaced no
     cookie: 'theme=dark',
     origin: TAILNET,
     accept: 'text/html',
+    // Not the client's header passed on: Node de-chunked the body, and this
+    // has Node chunk it again for the backend (see proxy.test.mjs).
+    'transfer-encoding': 'chunked',
     'x-forwarded-host': 'trail.example-tailnet.ts.net',
     'x-forwarded-proto': 'https',
   })

@@ -12,14 +12,13 @@
 //      allowlist (checked on every request, so an edit to gate.json locks a
 //      person out at once), and is proxied to that person's own backend.
 
-import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { accessFor, normEmail, originForHost } from './config.mjs'
 import { PROVIDERS, createConnector } from './connect.mjs'
-import { SignInError } from './google.mjs'
+import { SignInError, createNonces } from './google.mjs'
 import {
   NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
@@ -31,7 +30,6 @@ import { SESSION_TTL_MS } from './store.mjs'
 import { backendSpec } from './supervisor.mjs'
 
 const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
-const NONCE_TTL_S = 30 * 60
 /** /__gate/connect/<svc> and /__gate/connect/<svc>/callback. */
 const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 /** The owner's backend is one process however many sessions the owner has. */
@@ -54,7 +52,13 @@ const STATIC = {
  *   bootWaitMs?: {navigation: number, other: number},
  *   log?: (m: string) => void,
  *   connector?: ReturnType<typeof createConnector>,
+ *   nonces?: ReturnType<typeof createNonces>,
+ *   crewShell?: Promise<string|null> | string | null,
  * }} deps
+ *
+ * `crewShell` is the crew export's prebuilt shell for invited people
+ * (crew-shell.mjs) — or the build of it, which a friend's backend waits for
+ * before it starts, so it never starts without one the gate could make.
  */
 export function createGate({
   config, store, verify, supervisor, home, checkout,
@@ -62,8 +66,13 @@ export function createGate({
   bootWaitMs = { navigation: 1500, other: 15_000 },
   log = (m) => console.error(m),
   connector = createConnector({ log }),
+  nonces = createNonces(),
+  crewShell = null,
 }) {
+  let crewShellPath = null
+  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {})
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
+  const NONCE_TTL_S = Math.round(nonces.ttlMs / 1000)
 
   /** The cookie that carries a session, with the flags the PRD fixes. */
   const sessionCookie = (token, secure) =>
@@ -94,27 +103,144 @@ export function createGate({
     }
     const access = accessFor(cfg, user.email)
     if (!access) {
-      const n = await store.endSessionsFor(s.sub)
-      log(`[gate] ${user.email} is no longer on the allowlist — ended ${n} session(s)`)
-      if (supervisor.get(user.id)) await supervisor.stop(user.id)
+      await revoke(s.sub, user)
       return null
     }
     return { user, sub: s.sub, access, token, slid: s.slid }
   }
 
+  /** Which backend a person with `access` uses. */
+  const keyFor = (access, user) => (access.owner ? OWNER_KEY : user.id)
+
+  /** What a backend should be started with under `cfg`, or null when nobody
+   *  on the list uses it any more. */
+  function specFor(key, cfg) {
+    if (key === OWNER_KEY) return backendSpec({ key, owner: true, config: cfg, dailyAgentRuns: null })
+    const found = store.userById(key)
+    const access = found && accessFor(cfg, found.user.email)
+    if (!access || access.owner) return null
+    return backendSpec({ key, owner: false, config: cfg, dailyAgentRuns: access.dailyAgentRuns, paths: personPaths(home, key), crewShell: crewShellPath })
+  }
+
+  // ---------- what each person has open ----------
+  //
+  // Checking the allowlist on every request is not enough on its own: a
+  // WebSocket (Vite's HMR) or an SSE stream (the coach, a resync) opened
+  // before an edit to gate.json would otherwise go on carrying that person's
+  // traffic for as long as they keep the tab open. So every proxied
+  // connection is remembered with whose it is and which backend it reaches,
+  // and closed the moment that stops being true: taken off the list, signed
+  // out, the session expired, or the backend it reaches stopped.
+
+  /** @type {Set<{key: string, sub: string, token: string, close: () => void}>} */
+  const open = new Set()
+
+  /** Remember a proxied connection until `emitter` (its response or socket) closes. */
+  function track(conn, emitter) {
+    open.add(conn)
+    emitter.once('close', () => open.delete(conn))
+  }
+
+  /** Close every remembered connection `which` picks; returns how many. */
+  function closeWhere(which) {
+    let n = 0
+    for (const c of [...open]) {
+      if (!which(c)) continue
+      open.delete(c)
+      c.close()
+      n++
+    }
+    return n
+  }
+
+  /** May this connection's session still reach `key` under `cfg`? */
+  function stillAllowed({ key, sub, token }, cfg) {
+    if (!store.sessionAlive(token)) return false
+    const user = store.userBySub(sub)
+    const access = user && accessFor(cfg, user.email)
+    return !!access && keyFor(access, user) === key
+  }
+
+  /** The record for a connection `who` is about to open to backend `key`,
+   *  or null if gate.json or the session has moved on since `identify`. */
+  function connectionFor(who, key) {
+    const conn = { key, sub: who.sub, token: who.token }
+    return stillAllowed(conn, config.get()) ? conn : null
+  }
+
+  /** Everything of a person who is no longer on the list: every session
+   *  (every device), every open connection, their backend. */
+  async function revoke(sub, user) {
+    const closed = closeWhere((c) => c.sub === sub)
+    const n = await store.endSessionsFor(sub)
+    if (n || closed) log(`[gate] ${user.email} is no longer on the allowlist — ended ${n} session(s), closed ${closed} open connection(s)`)
+    if (supervisor.get(user.id)) await stopBackend(user.id)
+  }
+
+  /** Stop a backend and close whatever was proxied to it. */
+  async function stopBackend(key) {
+    closeWhere((c) => c.key === key)
+    await supervisor.stop(key)
+  }
+
+  const sameSpec = (a, b) => !!a && !!b && a.port === b.port &&
+    JSON.stringify(Object.entries(a.env).sort()) === JSON.stringify(Object.entries(b.env).sort())
+
+  /**
+   * Bring what is running in line with a freshly reloaded gate.json: people
+   * taken off it lose everything at once (not on their next request), open
+   * connections that now belong to nobody or to another backend (the owner
+   * changed) are closed, and any backend whose settings moved — a person's
+   * daily allowance, the origins — is restarted with the new ones. A backend
+   * whose settings did not change (usually the owner's) is left alone.
+   */
+  async function reconcile(cfg) {
+    for (const { sub, user } of store.allUsers()) {
+      if (!accessFor(cfg, user.email)) await revoke(sub, user)
+    }
+    closeWhere((c) => !stillAllowed(c, cfg))
+    for (const key of supervisor.keys()) {
+      const running = supervisor.get(key)
+      if (!running) continue
+      const fresh = specFor(key, cfg)
+      if (!fresh) {
+        log(`[gate] nobody on the list uses backend "${key}" any more — stopping it`)
+        await stopBackend(key)
+      } else if (!sameSpec(running.spec, fresh)) {
+        log(`[gate] gate.json changed the settings of backend "${key}" — restarting it with them`)
+        await stopBackend(key)
+        if (!supervisor.get(key)) supervisor.ensure(fresh)
+      }
+    }
+  }
+
+  // One reconcile at a time, in the order the edits landed.
+  let reconciling = Promise.resolve()
+  config.onChange?.((_prev, next) => {
+    reconciling = reconciling.then(() => reconcile(next)).catch((e) => log(`[gate] applying the new gate.json: ${e.stack ?? e.message}`))
+  })
+
   /** Backends being set up right now, so concurrent first requests (the page
    *  and its assets, or sign-in's own kick-off) share one root check. */
   const settingUp = new Map()
 
-  /** The person's backend, started if it is not running yet. */
-  function backendFor(who, cfg) {
-    const key = who.access.owner ? OWNER_KEY : who.user.id
+  /**
+   * The person's backend, started if it is not running yet. Null when, by the
+   * time it would start, they are no longer on the list (or now use another
+   * backend): a request identified under the old gate.json must not bring
+   * back a backend the new one just stopped.
+   */
+  function backendFor(who) {
+    const key = keyFor(who.access, who.user)
     const running = supervisor.get(key)
     if (running) return Promise.resolve(running)
     if (settingUp.has(key)) return settingUp.get(key)
     const p = (async () => {
-      const paths = who.access.owner ? undefined : await ensureRoot({ home, id: who.user.id, checkout })
-      return supervisor.ensure(backendSpec({ key, owner: who.access.owner, config: cfg, dailyAgentRuns: who.access.dailyAgentRuns, paths }))
+      if (!who.access.owner) await Promise.all([ensureRoot({ home, id: who.user.id, checkout }), crewShellReady])
+      const cfg = config.get()
+      const now = accessFor(cfg, who.user.email)
+      if (!now || keyFor(now, who.user) !== key) return null
+      return supervisor.get(key) ?? supervisor.ensure(specFor(key, cfg))
     })().finally(() => settingUp.delete(key))
     settingUp.set(key, p)
     return p
@@ -122,8 +248,7 @@ export function createGate({
 
   /** The owner's backend, started with the gate rather than on first use. */
   function startOwner() {
-    const cfg = config.get()
-    return supervisor.ensure(backendSpec({ key: OWNER_KEY, owner: true, config: cfg, dailyAgentRuns: null }))
+    return supervisor.ensure(specFor(OWNER_KEY, config.get()))
   }
 
   function signedOut(req, res, extraHeaders = {}) {
@@ -162,7 +287,7 @@ export function createGate({
       const next = safeNext(query.get('next') ?? '/')
       const who = await identify(req, cfg)
       if (who) return redirect(res, next, who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
-      const nonce = crypto.randomBytes(24).toString('base64url')
+      const nonce = nonces.issue()
       return sendHtml(res, 200, loginPage({ clientId: cfg.googleClientId, nonce, next }), {
         'content-security-policy': LOGIN_CSP,
         // Google's popup has to be able to talk back to this window.
@@ -179,8 +304,16 @@ export function createGate({
 
     if (req.method === 'POST' && pathname === '/__gate/logout') {
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
-      if (token) await store.endSession(token)
-      const headers = { 'set-cookie': clearSession(secure) }
+      if (token) {
+        await store.endSession(token)
+        // A stream or HMR socket this session opened goes with it.
+        closeWhere((c) => c.token === token)
+      }
+      // The app keeps per-person things in the browser (the coach chat's last
+      // messages, cached races); on a shared machine the next person to sign
+      // in must not find them. "cookies" is left out: tt_session is cleared
+      // by name, and nothing else of the gate's lives in a cookie.
+      const headers = { 'set-cookie': clearSession(secure), 'clear-site-data': '"cache", "storage"' }
       if (req.headers['sec-fetch-mode'] === 'navigate') {
         res.writeHead(303, { location: '/__gate/login', 'cache-control': 'no-store', 'content-length': 0, ...headers })
         return res.end()
@@ -260,6 +393,13 @@ export function createGate({
       if (!(e instanceof SignInError)) throw e
       return sendJson(res, 401, { code: e.code, error: e.message })
     }
+    // The token checks out and carries the cookie's nonce; now that nonce has
+    // to be one this gate issued and nobody has used. Spent here, whatever
+    // happens next, so the same credential never signs in twice.
+    if (!nonces.spend(cookies[NONCE_COOKIE])) {
+      return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
+        { 'set-cookie': clearNonce(secure) })
+    }
     const access = accessFor(cfg, identity.email)
     if (!access) {
       // Deliberately nothing written: no account, no root, no log line with
@@ -275,7 +415,7 @@ export function createGate({
     if (cookies[SESSION_COOKIE]) await store.endSession(cookies[SESSION_COOKIE])
     const token = await store.createSession(identity.sub)
     // Start their app now, so it boots while the browser navigates.
-    backendFor({ user, access }, cfg).catch((e) => log(`[gate] could not start ${user.id}'s backend: ${e.message}`))
+    backendFor({ user, access }).catch((e) => log(`[gate] could not start ${user.id}'s backend: ${e.message}`))
     return sendJson(res, 200, { ok: true, next: safeNext(body?.next ?? '/') }, {
       'set-cookie': [sessionCookie(token, secure), clearNonce(secure)],
     })
@@ -300,12 +440,20 @@ export function createGate({
       const stale = parseCookies(req.headers.cookie)[SESSION_COOKIE] !== undefined
       return signedOut(req, res, stale ? { 'set-cookie': clearSession(secure) } : {})
     }
-    const b = await backendFor(who, cfg)
+    const b = await backendFor(who)
+    if (!b) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     if (b.state !== 'ready') {
       const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
       if (!ok) return notStarted(req, res, b)
     }
-    proxyHttp(req, res, { port: b.port }, {
+    // Waiting may have spanned a gate.json edit: check again, then remember
+    // the connection in the same tick, so a later edit is sure to see it.
+    const conn = connectionFor(who, b.key)
+    if (!conn) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
+    const live = supervisor.get(b.key)
+    if (live?.state !== 'ready') return notStarted(req, res, live ?? b)
+    track({ ...conn, close: () => res.destroy() }, res)
+    proxyHttp(req, res, { port: live.port }, {
       proto: secure ? 'https' : 'http',
       // The sliding expiry moved: hand the browser a cookie with a fresh
       // Max-Age so the two run out together.
@@ -325,18 +473,37 @@ export function createGate({
     if (!cfg.origins.includes(req.headers.origin)) return refuseUpgrade(socket, 403, 'Forbidden')
     const who = await identify(req, cfg)
     if (!who) return refuseUpgrade(socket, 401, 'Unauthorized')
-    const b = await backendFor(who, cfg)
+    const b = await backendFor(who)
+    if (!b) return refuseUpgrade(socket, 401, 'Unauthorized')
     if (b.state !== 'ready' && !(await supervisor.waitReady(b.key, bootWaitMs.other))) {
       return refuseUpgrade(socket, 503, 'Service Unavailable')
     }
-    proxyUpgrade(req, socket, head, { port: b.port }, { proto: origin.startsWith('https:') ? 'https' : 'http' })
+    const conn = connectionFor(who, b.key)
+    if (!conn) return refuseUpgrade(socket, 401, 'Unauthorized')
+    const live = supervisor.get(b.key)
+    if (live?.state !== 'ready') return refuseUpgrade(socket, 503, 'Service Unavailable')
+    if (socket.destroyed) return
+    track({ ...conn, close: () => socket.destroy() }, socket)
+    proxyUpgrade(req, socket, head, { port: live.port }, { proto: origin.startsWith('https:') ? 'https' : 'http' })
   }
 
   return {
     startOwner,
-    /** Settles once no backend is mid-setup (a root being bootstrapped):
-     *  shutdown and the tests wait on it before removing anything. */
-    idle: () => Promise.allSettled([...settingUp.values()]),
+    /** Settles once no backend is mid-setup (a root being bootstrapped) and
+     *  the last gate.json edit has been applied: shutdown and the tests wait
+     *  on it before removing anything. */
+    idle: () => Promise.allSettled([...settingUp.values(), reconciling]),
+    /**
+     * Run every second by server.mjs, so nothing waits for somebody's next
+     * request: re-reads gate.json if it changed (which applies it — see
+     * `reconcile`), and closes connections whose session has since ended or
+     * run out. Resolves once any resulting reconcile is done.
+     */
+    sweep() {
+      const cfg = config.get()
+      closeWhere((c) => !stillAllowed(c, cfg))
+      return reconciling
+    },
     /** node:http 'request' listener. */
     request(req, res) {
       handleRequest(req, res).catch((e) => {

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { generateKeyPair, SignJWT } from 'jose'
 
-import { makeVerifier, safeEqual, SignInError } from './google.mjs'
+import { createNonces, makeVerifier, safeEqual, SignInError } from './google.mjs'
 import { CLIENT_ID, OWNER, googleStandIn } from './testkit.mjs'
 
 const google = await googleStandIn()
@@ -78,4 +78,28 @@ test('safeEqual compares strings without a length shortcut leaking content', () 
   assert.equal(safeEqual('', ''), true)
   assert.equal(safeEqual(undefined, 'x'), false)
   assert.equal(safeEqual('é', 'e'), false)
+})
+
+test('issued nonces: each spends once, an expired or unknown one never, and the book stays bounded', () => {
+  let now = 1_000_000
+  const nonces = createNonces({ ttlMs: 60_000, max: 3, clock: () => now })
+  const a = nonces.issue()
+  assert.match(a, /^[A-Za-z0-9_-]{32}$/)
+  assert.equal(nonces.spend(a), true, 'issued and fresh')
+  assert.equal(nonces.spend(a), false, 'single use')
+  assert.equal(nonces.spend('made-up'), false, 'never issued')
+  assert.equal(nonces.spend(undefined), false)
+
+  const b = nonces.issue()
+  now += 60_001
+  assert.equal(nonces.spend(b), false, 'past its half hour (here a minute)')
+
+  const old = nonces.issue()
+  for (let i = 0; i < 3; i++) nonces.issue()
+  assert.equal(nonces.size, 3, 'capped')
+  assert.equal(nonces.spend(old), false, 'the oldest went first')
+
+  now += 120_000
+  nonces.issue()
+  assert.equal(nonces.size, 1, 'expired ones are dropped as new ones are issued')
 })

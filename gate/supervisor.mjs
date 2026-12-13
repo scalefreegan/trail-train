@@ -3,20 +3,32 @@
 // dies, and take every one of them down with the gate.
 //
 // A backend is spawned as the leader of its own process group (detached), so
-// stopping it stops what IT spawned too — a `claude -p` coach run or a sync
-// script mid-flight — rather than orphaning them. The cost of detaching is
-// that a gate killed with SIGKILL leaves its backends running; the owner's,
-// on its fixed port, then makes the next gate's owner backend fail loudly
-// (strictPort) instead of silently doubling up. Its log says so.
+// stopping it can stop what IT spawned too — a `claude -p` coach run or a
+// sync script mid-flight — rather than orphaning them. Signalling the group
+// is not enough on its own: the app starts each `claude` run detached, in a
+// group (and session) of its own, so the run would outlive its Vite. Stopping
+// a backend therefore takes a snapshot of its whole process tree first (ps:
+// every descendant, and every process group one of them leads) and signals
+// all of it, TERM and then, after a grace period, KILL for whatever is left.
+//
+// The cost of detaching is that a gate killed with SIGKILL leaves its
+// backends running. "Ready" is therefore never just "something answers on the
+// port": a fixed port (the owner's) that is already taken before the spawn is
+// reported loudly with the pid holding it, and a backend only counts as ready
+// once the listener on its port is the process the gate started (lsof) — so a
+// stale Vite from a killed gate is never proxied to, whatever its port.
 //
 // The spawn command is injectable so the tests can supervise a tiny fake
 // backend instead of Vite.
 
-import { spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileP = promisify(execFile)
 
 /** The real thing: the checkout's own Vite, from web/, loopback only.
  *  --port/--strictPort duplicate TRAIL_PORT on purpose: a checkout whose
@@ -32,7 +44,8 @@ export function viteCommand(checkout) {
 
 // Inherited values of these would be somebody else's (a stale shell export,
 // the gate's own test run) — every backend gets exactly the ones it should.
-const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME']
+const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAILY_CAP', 'TRAIL_GATED', 'TRAIL_PORT', 'TRAIL_ALLOWED_ORIGINS', 'TRAIL_GATE_HOME',
+  'TRAIL_VITE_CACHE_DIR', 'TRAIL_CREW_SHELL']
 
 /**
  * What to start for one signed-in person (docs/PRD-accounts.md, "Backend
@@ -48,10 +61,18 @@ const OWNED_ENV = ['TRAIL_PROJECT_ROOT', 'TRAIL_SECRETS_HOME', 'TRAIL_AGENT_DAIL
  * it was not told about. The Host it sees is the loopback one the proxy
  * rewrites to, which that guard already accepts.
  *
+ * Every backend's Vite root is the checkout's web/, so without
+ * TRAIL_VITE_CACHE_DIR they would all share one dependency cache
+ * (web/node_modules/.vite), and one re-optimizing it would pull the chunks
+ * out from under the others' open pages. Everyone but the owner gets one in
+ * their own root (.trail/ — left out of backups); the owner keeps the
+ * default, exactly as `npm run dev` has it. TRAIL_CREW_SHELL is the crew
+ * export's prebuilt shell (crew-shell.mjs), when the gate could build one.
+ *
  * @param {{key: string, owner: boolean, config: object, dailyAgentRuns: number|null,
- *   paths?: {root: string, secrets: string}, baseEnv?: NodeJS.ProcessEnv}} p
+ *   paths?: {root: string, secrets: string}, crewShell?: string|null, baseEnv?: NodeJS.ProcessEnv}} p
  */
-export function backendSpec({ key, owner, config, dailyAgentRuns, paths, baseEnv = process.env }) {
+export function backendSpec({ key, owner, config, dailyAgentRuns, paths, crewShell = null, baseEnv = process.env }) {
   const env = { ...baseEnv }
   for (const k of OWNED_ENV) delete env[k]
   env.TRAIL_GATED = '1'
@@ -61,6 +82,8 @@ export function backendSpec({ key, owner, config, dailyAgentRuns, paths, baseEnv
     env.TRAIL_PROJECT_ROOT = paths.root
     env.TRAIL_SECRETS_HOME = paths.secrets
     env.TRAIL_AGENT_DAILY_CAP = String(dailyAgentRuns ?? config.defaultDailyAgentRuns)
+    env.TRAIL_VITE_CACHE_DIR = path.join(paths.root, '.trail', 'vite-cache')
+    if (crewShell) env.TRAIL_CREW_SHELL = crewShell
   }
   return { key, port: owner ? config.ownerPort : null, env }
 }
@@ -80,6 +103,84 @@ export function freePort() {
   })
 }
 
+/** Whether nothing listens on 127.0.0.1:`port` right now (a test bind). */
+export function portIsFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer()
+    srv.unref()
+    srv.once('error', () => resolve(false))
+    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)))
+  })
+}
+
+/**
+ * The pids listening on 127.0.0.1:`port` (lsof), [] for none, or null when
+ * that cannot be found out (no lsof) — the caller decides what null means.
+ */
+export async function listenerPids(port) {
+  const pidsIn = (stdout) => String(stdout ?? '').split('\n').map(Number).filter((n) => n > 0)
+  try {
+    return pidsIn((await execFileP('lsof', ['-nP', '-t', `-iTCP@127.0.0.1:${port}`, '-sTCP:LISTEN'], { timeout: 5000 })).stdout)
+  } catch (e) {
+    // lsof ran but exited non-zero: nothing it can see matched (a warning on
+    // stderr does not change that). Not ours, then — never "unknown".
+    if (typeof e.code === 'number') return pidsIn(e.stdout)
+    return null
+  }
+}
+
+function parsePs(stdout) {
+  /** @type {Map<number, {ppid: number, pgid: number}>} */
+  const table = new Map()
+  for (const line of stdout.split('\n')) {
+    const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number)
+    if (pid > 0) table.set(pid, { ppid, pgid })
+  }
+  return table
+}
+
+const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=']
+
+/** Every process's parent and group, from ps; empty when ps cannot run. */
+async function processTable() {
+  try { return parsePs((await execFileP('ps', PS_ARGS, { timeout: 5000 })).stdout) } catch { return new Map() }
+}
+function processTableSync() {
+  try { return parsePs(execFileSync('ps', PS_ARGS, { encoding: 'utf8', timeout: 5000 })) } catch { return new Map() }
+}
+
+/**
+ * `pid` and everything below it — children that put themselves in a group
+ * or session of their own included — and every process group any of them
+ * is in. Never the gate's own group, nor init's.
+ */
+export function treeOf(pid, table) {
+  const children = new Map()
+  for (const [p, { ppid }] of table) {
+    if (!children.has(ppid)) children.set(ppid, [])
+    children.get(ppid).push(p)
+  }
+  const pids = new Set([pid])
+  const queue = [pid]
+  while (queue.length) for (const c of children.get(queue.shift()) ?? []) if (!pids.has(c)) { pids.add(c); queue.push(c) }
+  const own = table.get(process.pid)?.pgid ?? process.pid
+  const groups = new Set([pid])
+  for (const p of pids) {
+    const g = table.get(p)?.pgid
+    if (g > 1 && g !== own) groups.add(g)
+  }
+  groups.delete(own)
+  return { pids, groups }
+}
+
+/** Signal a whole tree: each group, then each pid (one may have left its group). */
+function signalTree({ pids, groups }, signal) {
+  for (const g of groups) { try { process.kill(-g, signal) } catch { /* gone */ } }
+  for (const p of pids) { try { process.kill(p, signal) } catch { /* gone */ } }
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
+
 /** One health probe: does anything answer HTTP below 500 on `port`? */
 function probe(port, pathName) {
   return new Promise((resolve) => {
@@ -94,7 +195,7 @@ function probe(port, pathName) {
 
 /**
  * @param {{logsDir: string, command: (o: {port: number}) => {command: string, args: string[], cwd: string},
- *   healthPath?: string, readyTimeoutMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
+ *   healthPath?: string, readyTimeoutMs?: number, stopGraceMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
  *   log?: (m: string) => void}} opts
  */
 export function createSupervisor({
@@ -102,6 +203,7 @@ export function createSupervisor({
   command,
   healthPath = '/',
   readyTimeoutMs = 90_000,
+  stopGraceMs = 5000,
   backoffMs = { initial: 1000, max: 30_000, resetAfter: 60_000 },
   log = (m) => console.error(m),
 }) {
@@ -120,6 +222,16 @@ export function createSupervisor({
     let port
     try { port = b.spec.port ?? (await freePort()) } catch (e) { return crashed(b, `no free port: ${e.message}`) }
     if (b.stopping) return
+    // A fixed port (the owner's) that something already holds is said out
+    // loud, with who holds it — usually a Vite left behind by a gate that was
+    // killed outright. Spawning anyway would only fail on strictPort, and
+    // the leftover would keep answering in its place.
+    if (b.spec.port != null && !(await portIsFree(port))) {
+      if (b.stopping) return
+      const pids = await listenerPids(port)
+      const who = pids?.length ? `pid ${pids.join(', ')}` : 'another process'
+      return crashed(b, `cannot start: 127.0.0.1:${port} is already taken by ${who} — most likely a backend left behind by a gate that was killed. Stop it (kill ${pids?.[0] ?? '<pid>'}) and this one starts by itself`)
+    }
     b.port = port
     const { command: cmd, args, cwd } = command({ port })
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 })
@@ -144,9 +256,21 @@ export function createSupervisor({
     proc.on('exit', (code, signal) => onExit(b, proc, code, signal))
 
     const deadline = Date.now() + readyTimeoutMs
+    let impostorLogged = false
     while (b.proc === proc && !b.exited && !b.stopping && Date.now() < deadline) {
       if (await probe(port, healthPath)) {
         if (b.proc !== proc || b.exited || b.stopping) return
+        // Something answers — but only the process just started (or one of
+        // its own children) counts. Anything else on that port is not this
+        // person's app, and nobody is sent there.
+        const owner = await listensHere(proc.pid, port)
+        if (b.proc !== proc || b.exited || b.stopping) return
+        if (owner === false) {
+          if (!impostorLogged) log(`[gate] backend "${b.key}": something else answers on 127.0.0.1:${port}, not the process just started (pid ${proc.pid}) — not sending anyone there`)
+          impostorLogged = true
+          await new Promise((r) => setTimeout(r, 150))
+          continue
+        }
         b.state = 'ready'
         b.readyAt = Date.now()
         log(`[gate] backend "${b.key}" ready on 127.0.0.1:${port}`)
@@ -157,8 +281,24 @@ export function createSupervisor({
     }
     if (b.proc === proc && !b.exited && !b.stopping) {
       log(`[gate] backend "${b.key}" never answered on :${port} within ${Math.round(readyTimeoutMs / 1000)} s — restarting it (see ${logFile})`)
-      killGroup(proc, 'SIGKILL')
+      signalTree(treeOf(proc.pid, await processTable()), 'SIGKILL')
     }
+  }
+
+  let lsofMissingLogged = false
+  /** Whether the listener on `port` is `pid` or one of its descendants; null
+   *  when that cannot be found out (then the port check before the spawn is
+   *  all there is, and the log says so once). */
+  async function listensHere(pid, port) {
+    const pids = await listenerPids(port)
+    if (pids === null) {
+      if (!lsofMissingLogged) log('[gate] lsof is not available, so a backend\'s port cannot be checked to be its own')
+      lsofMissingLogged = true
+      return null
+    }
+    if (pids.includes(pid)) return true
+    const { pids: tree } = treeOf(pid, await processTable())
+    return pids.some((p) => tree.has(p))
   }
 
   function onExit(b, proc, code, signal, why) {
@@ -182,12 +322,6 @@ export function createSupervisor({
     log(`[gate] backend "${b.key}" ${why}; restarting in ${delay} ms (see ${path.join(logsDir, `${b.key}.log`)})`)
     b.timer = setTimeout(() => launch(b), delay)
     b.timer.unref?.()
-  }
-
-  function killGroup(proc, signal) {
-    try { process.kill(-proc.pid, signal) } catch {
-      try { proc.kill(signal) } catch { /* already gone */ }
-    }
   }
 
   return {
@@ -233,11 +367,15 @@ export function createSupervisor({
       settleWaiters(b, false)
       const proc = b.proc
       if (!proc || proc.exitCode != null || proc.signalCode != null) return
-      await new Promise((resolve) => {
-        proc.once('exit', resolve)
-        killGroup(proc, 'SIGTERM')
-        setTimeout(() => { killGroup(proc, 'SIGKILL'); resolve() }, 5000).unref()
-      })
+      // The tree is read while Vite still holds it together: once Vite exits,
+      // a detached `claude` run is re-parented away and can no longer be found.
+      const tree = treeOf(proc.pid, await processTable())
+      signalTree(tree, 'SIGTERM')
+      const deadline = Date.now() + stopGraceMs
+      while (Date.now() < deadline && [...tree.pids].some(alive)) await new Promise((r) => setTimeout(r, 50))
+      // Whatever ignored TERM; anything Vite started during the grace period too.
+      if (proc.exitCode == null && proc.signalCode == null) for (const p of treeOf(proc.pid, await processTable()).pids) tree.pids.add(p)
+      signalTree(tree, 'SIGKILL')
       log(`[gate] backend "${key}" stopped`)
     },
 
@@ -247,10 +385,11 @@ export function createSupervisor({
 
     /** Last resort from a synchronous process 'exit' handler. */
     killAllSync() {
+      const table = processTableSync()
       for (const b of backends.values()) {
         b.stopping = true
         if (b.timer) clearTimeout(b.timer)
-        if (b.proc) killGroup(b.proc, 'SIGTERM')
+        if (b.proc) signalTree(treeOf(b.proc.pid, table), 'SIGTERM')
       }
     },
 
@@ -260,6 +399,8 @@ export function createSupervisor({
   function view(b) {
     return {
       key: b.key,
+      /** What it was started with (the gate compares it after a gate.json edit). */
+      spec: b.spec,
       get state() { return b.state },
       get port() { return b.port },
       get pid() { return b.proc?.pid ?? null },
