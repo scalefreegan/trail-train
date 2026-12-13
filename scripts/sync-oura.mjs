@@ -20,7 +20,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import http from "node:http";
 import { exec } from "node:child_process";
-import { arg, projectRoot, secretsHome, writeJsonAtomic } from "./lib.mjs";
+import { arg, isFriendBackend, projectRoot, secretsHome, writeJsonAtomic } from "./lib.mjs";
+
+/* A friend (behind the accounts gate) connects Oura from the browser, not
+   with the CLI steps below — and must not be shown paths under the owner's
+   home. */
+const FRIEND_CONNECT = "connect Oura from settings → connections";
 
 // "~" above is secretsHome(): os.homedir() unless TRAIL_SECRETS_HOME says
 // otherwise. A function rather than a constant so it follows the environment
@@ -73,11 +78,13 @@ async function loadConfig() {
   try {
     cfg = JSON.parse(await fs.readFile(configPath(), "utf8"));
   } catch {
+    if (isFriendBackend()) { console.error(`✗ Oura is not connected — ${FRIEND_CONNECT}`); process.exit(2); }
     console.error(`\n✗ couldn't read ${configPath()}\n`);
     printSetupHelp();
     process.exit(2);
   }
   if (!cfg.clientId || !cfg.clientSecret) {
+    if (isFriendBackend()) { console.error(`✗ Oura is not connected — ${FRIEND_CONNECT}`); process.exit(2); }
     console.error(`✗ ${configPath()} missing clientId / clientSecret\n`);
     printSetupHelp();
     process.exit(2);
@@ -210,10 +217,10 @@ async function refreshAccessToken(cfg) {
 
 async function ensureToken(cfg) {
   if (!cfg.refreshToken && !cfg.accessToken) {
-    throw new Error("not authorized — run with --auth first");
+    throw new Error(isFriendBackend() ? `Oura is not connected — ${FRIEND_CONNECT}` : "not authorized — run with --auth first");
   }
   if (!cfg.expiresAt || cfg.expiresAt * 1000 < Date.now() + 60_000) {
-    if (!cfg.refreshToken) throw new Error("access token expired and no refresh token; re-run with --auth");
+    if (!cfg.refreshToken) throw new Error(isFriendBackend() ? `the Oura connection has expired — ${FRIEND_CONNECT}` : "access token expired and no refresh token; re-run with --auth");
     return refreshAccessToken(cfg);
   }
   return cfg.accessToken;

@@ -1591,7 +1591,7 @@ function settingsApi(): Plugin {
               preferences: state.preferences ?? {},
               goals,
               goals_error: goalsErrors.length
-                ? `config/goals.json: ${goalsErrors.join('; ')} — fix it here or by hand`
+                ? `config/goals.json: ${goalsErrors.join('; ')} — fix it here${FRIEND ? '' : ' or by hand'}`
                 : null,
               calendar: {
                 childcare_markers: profile.childcare_markers ?? [],
@@ -1603,7 +1603,7 @@ function settingsApi(): Plugin {
                 available: readAccountCalendars(),
               },
               calendar_error: corrupt
-                ? 'config/profile.json exists but failed to parse — calendar edits are disabled until it is fixed by hand'
+                ? `config/profile.json exists but failed to parse — calendar edits are disabled until it is fixed ${FRIEND ? `(${ASK_OWNER})` : 'by hand'}`
                 : null,
               physiology,
               physiology_warnings: physiologyWarnings,
@@ -1655,7 +1655,7 @@ function settingsApi(): Plugin {
             // refuse the whole write BEFORE touching anything if a profile.json
             // edit (calendar or physiology) would be based on a corrupt file
             if ((calendar || physiology) && readProfile().corrupt) {
-              json(409, { error: 'config/profile.json exists but could not be parsed — fix it by hand first; refusing to overwrite it' })
+              json(409, { error: `config/profile.json exists but could not be parsed — ${FRIEND ? ASK_OWNER : 'fix it by hand first'}; refusing to overwrite it` })
               return
             }
 
@@ -3467,7 +3467,7 @@ function courseFiles(): Plugin {
           }
           res.statusCode = 404
           res.end(JSON.stringify({
-            error: `races/${folder.slug}/build/${name} has not been generated — run \`npm run course:build -- --race ${folder.slug}\``,
+            error: `races/${folder.slug}/build/${name} has not been generated — ${FRIEND ? ASK_OWNER : `run \`npm run course:build -- --race ${folder.slug}\``}`,
           }))
           return
         }
