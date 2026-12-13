@@ -90,6 +90,10 @@ export function agentDailyCap() {
 
 /** The counter: `{ "date": "YYYY-MM-DD", "count": n }`, local date. */
 export const usagePath = (root) => path.join(root, ".trail", "agent-usage.json");
+/** The counter's lock: a directory, see withLock. Not `agent-usage.json.lock`,
+    the lockfile an earlier version used, so one such file left behind by a
+    crash is never mistaken for this. */
+export const usageLockPath = (root) => path.join(root, ".trail", "agent-usage.lock");
 
 /** A claim holds the lock for one small read and one small write, so a lock
     this old was left by a claimer that died mid-claim. */
@@ -108,57 +112,91 @@ function pidAlive(pid) {
   catch (e) { return e.code === "EPERM"; } // exists, just not ours to signal
 }
 
-/**
- * Remove `lockPath` if its holder is gone (a dead pid, or held for longer
- * than any live claim takes). True when the caller should try again at once.
- *
- * The lock is moved aside before it is deleted, and deleted only when what
- * was moved is still what was judged stale: between the read and the rename
- * its holder may have released it and a live claimer re-taken it, and
- * deleting THAT lock would let two claimers count at once. A live lock moved
- * by mistake is linked back (link fails rather than overwrites if the slot
- * was taken again meanwhile).
- */
-async function breakIfStale(lockPath) {
-  let held, st;
-  try { [held, st] = await Promise.all([fs.readFile(lockPath, "utf8"), fs.stat(lockPath)]); }
-  catch (e) { return e.code === "ENOENT"; } // released meanwhile
-  const pid = Number(held.split(".")[0]);
-  const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
-  if (!dead && Date.now() - st.mtimeMs < LOCK_STALE_MS) return false;
-  const aside = `${lockPath}.stale.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
-  try { await fs.rename(lockPath, aside); }
-  catch (e) { return e.code === "ENOENT"; } // another claimer broke it first
-  const moved = await fs.readFile(aside, "utf8").catch(() => null);
-  if (moved !== held) await fs.link(aside, lockPath).catch(() => {});
-  await fs.rm(aside, { force: true });
-  return moved === held;
+/** rmdir, which removes a directory only while it is empty. An empty lock
+    directory is never a held lock (withLock), so this is safe to call on
+    any lock, at any time, by anyone. */
+async function removeIfEmpty(dir) {
+  try { await fs.rmdir(dir); }
+  catch (e) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code)) throw e; }
 }
 
-/** Run `fn` holding an exclusive lockfile — safe across processes: the dev
-    server and the scripts it spawns (coach.mjs) both claim. */
+/**
+ * Break the lock at `lockPath` if its holder is gone (a dead pid, or held for
+ * longer than any live claim takes). True when the caller should try again at
+ * once.
+ *
+ * Between looking at the lock and breaking it, its holder may release it and
+ * a live claimer take it — and breaking THAT lock would let two claimers
+ * count at once. So the break deletes the stale holder's file by its name,
+ * which removes that claim or nothing: if the lock has changed hands, the
+ * name is gone and the delete fails. Nothing is moved aside and put back, so
+ * there is no moment at which a live lock is missing from its place.
+ */
+async function breakIfStale(lockPath) {
+  let owner, st;
+  try {
+    [owner] = await fs.readdir(lockPath);
+    if (owner === undefined) return true; // emptied by a release; the next take replaces it
+    st = await fs.stat(path.join(lockPath, owner));
+  } catch (e) {
+    if (e.code === "ENOENT") return true; // released meanwhile
+    throw e;
+  }
+  const pid = Number(owner.split(".")[0]);
+  const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
+  if (!dead && Date.now() - st.mtimeMs < LOCK_STALE_MS) return false;
+  try { await fs.unlink(path.join(lockPath, owner)); }
+  catch (e) { if (e.code !== "ENOENT") throw e; } // released, or broken by another claimer
+  await removeIfEmpty(lockPath);
+  return true;
+}
+
+/**
+ * Run `fn` holding an exclusive lock — safe across processes: the dev server
+ * and the scripts it spawns (coach.mjs) both claim.
+ *
+ * The lock is a directory holding one empty file named for its holder (pid,
+ * time, random). It is built beside its place and renamed in whole: rename
+ * fails onto a directory that has anything in it, so a held lock cannot be
+ * taken, and a lock never exists without its holder's name in it. It is let
+ * go by deleting that file, then the directory — and rmdir removes only an
+ * empty one. The holder's name is what makes every removal safe: deleting it
+ * removes that one claim or nothing.
+ */
 async function withLock(lockPath, fn) {
   const token = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`;
+  const draft = `${lockPath}.${token}`;
+  await fs.mkdir(draft);
   const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      await fs.writeFile(lockPath, token, { flag: "wx" });
-      break;
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
+  try {
+    for (;;) {
+      // (Re)written before every try: its mtime is when the lock was taken,
+      // which is what breakIfStale judges age by.
+      await fs.writeFile(path.join(draft, token), "");
+      try {
+        await fs.rename(draft, lockPath);
+        break;
+      } catch (e) {
+        if (e.code !== "ENOTEMPTY" && e.code !== "EEXIST") throw e;
+      }
+      if (await breakIfStale(lockPath)) continue;
+      if (Date.now() > deadline) {
+        throw new Error(`could not check today's AI allowance — ${lockPath} stayed locked for ${LOCK_WAIT_MS / 1000}s`);
+      }
+      await new Promise((r) => setTimeout(r, 10 + Math.random() * 20));
     }
-    if (await breakIfStale(lockPath)) continue;
-    if (Date.now() > deadline) {
-      throw new Error(`could not check today's AI allowance — ${lockPath} stayed locked for ${LOCK_WAIT_MS / 1000}s`);
-    }
-    await new Promise((r) => setTimeout(r, 10 + Math.random() * 20));
+  } catch (e) {
+    await fs.rm(draft, { recursive: true, force: true });
+    throw e;
   }
   try {
     return await fn();
   } finally {
-    // Only our own: if ours was broken as stale, the file is someone else's.
-    const now = await fs.readFile(lockPath, "utf8").catch(() => null);
-    if (now === token) await fs.rm(lockPath, { force: true });
+    // Only our own: if ours was broken as stale, our file is already gone and
+    // the lock, if there is one, is someone else's — and not empty.
+    try { await fs.unlink(path.join(lockPath, token)); }
+    catch (e) { if (e.code !== "ENOENT") throw e; }
+    await removeIfEmpty(lockPath);
   }
 }
 
@@ -185,7 +223,7 @@ export async function claimAgentRun(root = projectRoot()) {
   if (cap === null) return null;
   const file = usagePath(root);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  return withLock(`${file}.lock`, async () => {
+  return withLock(usageLockPath(root), async () => {
     const date = localDate();
     let count = 0;
     try {
