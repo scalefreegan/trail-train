@@ -7,6 +7,7 @@ import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
+import { parseGated, parsePort } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -63,6 +64,16 @@ function resolveProjectRoot(): string {
   return path.resolve(__dirname, '..')
 }
 const PROJECT_ROOT = resolveProjectRoot()
+
+// TRAIL_PORT and TRAIL_GATED, set by the accounts gate (docs/PRD-accounts.md)
+// for each person's backend; unset, the port is 38100 and the app is ungated
+// exactly as before. Parsed in backend-env.ts, where they are unit-tested.
+const PORT = (() => {
+  const { port, warning } = parsePort(process.env.TRAIL_PORT)
+  if (warning) console.warn(warning)
+  return port
+})()
+const GATED = parseGated(process.env.TRAIL_GATED)
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -1359,6 +1370,9 @@ function settingsApi(): Plugin {
               physiology,
               physiology_warnings: physiologyWarnings,
               today: localToday(),
+              // behind the accounts gate (TRAIL_GATED=1): the connections UI
+              // offers in-browser connect flows instead of terminal commands
+              gated: GATED,
             })
             return
           }
@@ -3490,9 +3504,11 @@ export default defineConfig({
   // silently claims the port so this app hops to 5174+ — which breaks the
   // Trail Train.app launcher's health check and any bookmark. strictPort makes a
   // genuine conflict fail LOUDLY instead of hopping; if 38100 is ever taken,
-  // something is actually wrong.
+  // something is actually wrong. Behind the accounts gate the gate owns 38100
+  // and hands each backend its own TRAIL_PORT (PORT above); strictPort holds
+  // there too.
   server: {
-    port: 38100,
+    port: PORT,
     strictPort: true,
     // `host` stays unset: loopback-only by default, and `npx vite --host`
     // is the deliberate opt-in (README → "Race day on your phone").
@@ -3503,5 +3519,5 @@ export default defineConfig({
     // when the list is empty so the default config is byte-identical.
     ...(ALLOWED_HOSTS.size > 0 ? { allowedHosts: [...ALLOWED_HOSTS] } : {}),
   },
-  preview: { port: 38100, strictPort: true },
+  preview: { port: PORT, strictPort: true },
 })
