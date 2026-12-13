@@ -8,7 +8,7 @@ export function ConnectService({ service }: { service: Service }) {
   const name = SERVICE_NAME[service];
   if (!data && !failed) return <p className="settings-hint" style={{ marginTop: 10 }}>checking the connection…</p>;
   if (data?.[service]?.available === false) {
-    return <p className="settings-hint" style={{ marginTop: 10 }}>{name} is not available on this Trail Train.</p>;
+    return <p className="settings-hint" style={{ marginTop: 10 }}>Not available on this trail-train yet.</p>;
   }
   const connected = data?.[service]?.connected === true;
   return (

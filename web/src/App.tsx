@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useGated } from "./account/useGate";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useRefresh, REFRESH_STEPS,
@@ -2919,6 +2920,7 @@ const logRowShell = (i: number) => ({
 });
 
 function LogTable() {
+  const gated = useGated() === true;
   const [limit, setLimit] = useState(12);
   // "other" lists non-run activities (cross-train.json) — coach context only,
   // never part of vitals/trajectory/pacing, which stay runs-only
@@ -2967,7 +2969,11 @@ function LogTable() {
         )}
         {runsTab && error && (
           <div style={{ padding: "28px 0", textAlign: "center" }}>
-            <span className="eyebrow" style={{ color: "var(--ember)" }}>couldn't load strava.json — run `node scripts/sync-strava.mjs`</span>
+            <span className="eyebrow" style={{ color: "var(--ember)" }}>
+              {gated
+                ? "couldn't load your runs — check Settings → Connections, then resync from the top bar"
+                : "couldn't load strava.json — run `node scripts/sync-strava.mjs`"}
+            </span>
           </div>
         )}
         {!runsTab && !crossLoading && crossError && (
@@ -3433,13 +3439,16 @@ function ReadoutBlock({ agent, missing, open, setOpen, facts }: {
   open: boolean; setOpen: (b: boolean) => void;
   facts: CoachFacts;
 }) {
+  const gated = useGated() === true;
   if (!agent) {
     return (
       <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--edge)" }}>
         <span className="eyebrow" style={{ fontSize: 8.5 }}>readout · awaiting</span>
         <p style={{ fontSize: 12, color: "var(--mist-mute)", marginTop: 6, lineHeight: 1.5 }}>
           {missing
-            ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
+            ? gated
+              ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> in the top bar.</>
+              : <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
             : "loading…"}
         </p>
       </div>

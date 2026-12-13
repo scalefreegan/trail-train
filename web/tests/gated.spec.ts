@@ -102,11 +102,11 @@ test('a provider the owner has not set up is not offered', async ({ page }) => {
   await page.goto(`${base}/#/settings/connections`)
   const oura = card(page, 'Oura ring')
   await expect(oura).toContainText('not available')
-  await expect(oura).toContainText('Oura is not available on this Trail Train.')
+  await expect(oura).toContainText('Not available on this trail-train yet.')
   await expect(oura.getByRole('link')).toHaveCount(0)
   // synced before: the data stays, with no way offered to reconnect
   const calendar = card(page, 'Google Calendar')
-  await expect(calendar).toContainText('Google Calendar is not available on this Trail Train.')
+  await expect(calendar).toContainText('Not available on this trail-train yet.')
   await expect(calendar).not.toContainText(/connect again|reconnect/i)
   await expect(calendar.getByRole('link')).toHaveCount(0)
   await expect(card(page, 'Strava').getByRole('link', { name: 'Connect Strava' })).toBeVisible()
@@ -168,4 +168,13 @@ test('a spent daily allowance is said on the resync and in the chat', async ({ p
   await page.locator('#coach-input').fill('ui question')
   await page.locator('#coach-input').press('Enter')
   await expect(page.getByText(message, { exact: true }).last()).toBeVisible()
+})
+
+test('no terminal commands are left on the training view', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.route('**/coach.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.route('**/strava.json*', (route) => route.fulfill({ status: 500, body: '' }))
+  await page.goto(`${base}/`)
+  await expect(page.getByText('No agent readout for this snapshot yet — hit resync in the top bar.')).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/npm run|claude -p|node scripts/)
 })

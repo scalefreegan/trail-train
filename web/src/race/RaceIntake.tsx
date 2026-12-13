@@ -24,6 +24,7 @@
 // "this is what I am training for".
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useGated } from "../account/useGate";
 import { createPortal } from "react-dom";
 import { useRefresh } from "../data";
 import { THEME_PRESET_NAMES } from "../themes/presets";
@@ -163,6 +164,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   parentSlug?: string | null;
   onClose: () => void;
 }) {
+  const gated = useGated() === true;
   const { reload } = useRefresh();
   const [slug, setSlug] = useState<string | null>(openAt);
   const [screen, setScreen] = useState<"form" | "review">(openAt ? "review" : "form");
@@ -554,7 +556,9 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
               borderTop: "1px solid var(--edge)", padding: "14px 28px", flexShrink: 0,
             }}>
               <span style={{ fontSize: 10.5, color: "var(--mist-mute)", marginRight: "auto", lineHeight: 1.4 }}>
-                stages 1 and 3 each cost one headless <code style={{ fontFamily: "var(--font-mono)" }}>claude -p</code> turn on your subscription
+                {gated
+                  ? "stages 1 and 3 each use one AI run"
+                  : <>stages 1 and 3 each cost one headless <code style={{ fontFamily: "var(--font-mono)" }}>claude -p</code> turn on your subscription</>}
               </span>
               {slug && (
                 <button className="chip" onClick={() => setScreen("review")} style={{ fontSize: 10 }}>
@@ -674,6 +678,7 @@ function ReviewScreen({ slug, onDone, onReload, onLockedChange, initialStageWarn
       via "Review…" (run() never ran), which is exactly "nothing to seed". */
   initialStageWarnings?: { stage: "build" | "plan"; message: string }[];
 }) {
+  const gated = useGated() === true;
   const [data, setData] = useState<ReviewPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string[] | null>(null);
@@ -1266,7 +1271,7 @@ function ReviewScreen({ slug, onDone, onReload, onLockedChange, initialStageWarn
               disabled={stage !== null || busy !== null || !race.date}
               onClick={() => void runStageAgain("plan")}
               title={race.date
-                ? "one headless claude -p turn: block targets, fuel plan, coach notes, theme suggestion"
+                ? `one ${gated ? "AI run" : "headless claude -p turn"}: block targets, fuel plan, coach notes, theme suggestion`
                 : "the block is counted back from race day — fill the date in above and save before spending an agent turn"}
             >
               {stage === "plan" ? "planning…" : "block + fuel"}
