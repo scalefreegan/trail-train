@@ -12,6 +12,7 @@ import path from 'node:path'
 
 import { createGate } from './app.mjs'
 import { watchConfig } from './config.mjs'
+import { createConnector } from './connect.mjs'
 import { makeVerifier } from './google.mjs'
 import { createThrottle } from './http-util.mjs'
 import { openStore } from './store.mjs'
@@ -101,13 +102,34 @@ export function stubSupervisor(port, { ready = true } = {}) {
   }
 }
 
+/** Stands in for fetch toward the providers' token endpoints: answers from
+ *  `routes` (url -> Response, or a function of the request) and records every
+ *  call. Anything unrouted throws, as an unplugged network would. */
+export function stubFetch(routes = {}) {
+  const calls = []
+  async function fetch(url, init = {}) {
+    const call = { url: String(url), method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body ? new URLSearchParams(init.body) : null }
+    calls.push(call)
+    const route = routes[call.url]
+    if (!route) throw new TypeError(`fetch failed (no stub for ${call.url})`)
+    return typeof route === 'function' ? route(call) : route.clone()
+  }
+  return { fetch, calls, routes }
+}
+
 /**
  * A whole gate on an ephemeral port, with a temp home, a gate.json naming
  * that port, Google stood in for by a local key set, and backends stubbed
  * onto one fake backend server.
+ *
+ * The connector reads the owner's app credentials and writes the owner's
+ * tokens under `ownerHome` — a temp directory standing in for the real home,
+ * which no test may touch — with an empty environment (so a developer's own
+ * GOOGLE_CAL_API_* exports change nothing) and `fetch` stubbed.
  */
-export async function startGate(t, { config = {}, ready = true, throttle } = {}) {
+export async function startGate(t, { config = {}, ready = true, throttle, fetch = stubFetch().fetch, env = {} } = {}) {
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'tt-gate-'))
+  const ownerHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'tt-owner-home-'))
   const backend = await fakeBackend(t)
   const google = await googleStandIn()
   const server = http.createServer()
@@ -122,12 +144,15 @@ export async function startGate(t, { config = {}, ready = true, throttle } = {})
   const store = await openStore(home)
   const supervisor = stubSupervisor(backend.port, { ready })
   const logs = []
+  const log = (m) => logs.push(m)
+  const connector = createConnector({ ownerHome, env, fetch, clock, log })
   const gate = createGate({
     config: cfg, store, supervisor, home, checkout: CHECKOUT,
     verify: makeVerifier(google.keys),
     throttle: throttle ?? createThrottle({ limit: 1000, globalLimit: 1000 }),
     bootWaitMs: { navigation: 10, other: 10 },
-    log: (m) => logs.push(m),
+    log,
+    connector,
   })
   server.on('request', gate.request)
   server.on('upgrade', gate.upgrade)
@@ -140,6 +165,7 @@ export async function startGate(t, { config = {}, ready = true, throttle } = {})
     await gate.idle()
     await store.flush()
     await fsp.rm(home, { recursive: true, force: true })
+    await fsp.rm(ownerHome, { recursive: true, force: true })
   })
 
   const hostHeader = `localhost:${port}`
@@ -168,7 +194,8 @@ export async function startGate(t, { config = {}, ready = true, throttle } = {})
   }
 
   return {
-    home, port, local, file, backend, google, store, supervisor, logs, call, signIn, hostHeader,
+    home, port, local, file, backend, google, store, supervisor, logs, call, signIn, hostHeader, ownerHome, connector,
+    clock,
     /** Move the config watcher's clock on, so the next request re-stats gate.json. */
     tick(ms = 1000) { now += ms },
     /** Edit gate.json as the owner would. The mtime is pushed a whole
