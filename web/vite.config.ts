@@ -516,26 +516,47 @@ function refreshApi(): Plugin {
               return
             }
 
-            const proc = spawn('node', [path.join(projectRoot, s.script), ...s.args], {
+            // The script's REAL path: in a friend's root, scripts/ is a symlink
+            // into the checkout, and a script started by its symlinked path
+            // used to skip its own main() (scripts/lib.mjs isMainModule).
+            let script: string
+            try { script = fs.realpathSync(path.join(projectRoot, s.script)) } catch (e) {
+              send('log', { id: s.id, line: `spawn error: ${(e as Error).message}`, stream: 'err' })
+              send('step', { id: s.id, status: 'error', code: null })
+              resolve({ ok: false, code: null, stderr: (e as Error).message })
+              return
+            }
+            const proc = spawn('node', [script, ...s.args], {
               cwd: projectRoot,
               env: { ...process.env, TRAIL_UNITS: units },
             })
             let stderrBuf = ''
+            // Every step prints as it works ("• fetching …", "✓ wrote …"). One
+            // that exits 0 having printed nothing did nothing, and is a
+            // failure, not a ✓ — that is how a skipped main() looked.
+            let saidAnything = false
             proc.stdout.on('data', (d) => {
               for (const line of d.toString().split('\n')) {
-                if (line.trim()) send('log', { id: s.id, line: line.trim() })
+                if (line.trim()) { saidAnything = true; send('log', { id: s.id, line: line.trim() }) }
               }
             })
             proc.stderr.on('data', (d) => {
               const t = d.toString()
               stderrBuf += t
               for (const line of t.split('\n')) {
-                if (line.trim()) send('log', { id: s.id, line: line.trim(), stream: 'err' })
+                if (line.trim()) { saidAnything = true; send('log', { id: s.id, line: line.trim(), stream: 'err' }) }
               }
             })
             proc.on('close', (code) => {
-              send('step', { id: s.id, status: code === 0 ? 'done' : 'error', code })
-              resolve({ ok: code === 0, code, stderr: stderrBuf })
+              const silent = code === 0 && !saidAnything
+              if (silent) {
+                const line = `${s.script} exited without doing anything — treating the step as failed`
+                console.error(`[refresh] ${line}`)
+                send('log', { id: s.id, line, stream: 'err' })
+              }
+              const ok = code === 0 && !silent
+              send('step', { id: s.id, status: ok ? 'done' : 'error', code })
+              resolve({ ok, code, stderr: silent ? 'exited without doing anything' : stderrBuf })
             })
             proc.on('error', (err) => {
               send('log', { id: s.id, line: `spawn error: ${err.message}`, stream: 'err' })
@@ -1223,7 +1244,8 @@ function calendarSyncApi(): Plugin {
   const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 240)
   let queue: Promise<unknown> = Promise.resolve()
   const run = () => new Promise<SyncResult>((resolve) => {
-    const proc = spawn('node', [path.join(projectRoot, 'scripts/sync-google-cal.mjs')], { cwd: projectRoot })
+    // the real path, as in refreshApi: a symlinked one skipped main()
+    const proc = spawn('node', [realOrSelf(path.join(projectRoot, 'scripts/sync-google-cal.mjs'))], { cwd: projectRoot })
     let err = ''
     let timedOut = false
     // resolve only once the process is really gone, so the next run never

@@ -1541,8 +1541,7 @@ async function saveRawOutput({ root, slug, outDir = null, staging, sourcesDir, r
 
 /* -------------------------------- CLI ---------------------------------- */
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const ROOT = projectRoot();
   const collect = (flag) => process.argv.reduce((acc, a, i) => (a === `--${flag}` && process.argv[i + 1] ? [...acc, process.argv[i + 1]] : acc), []);
   const site = arg("site", null);

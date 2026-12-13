@@ -37,7 +37,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 
-import { arg, projectRoot } from "./lib.mjs";
+import { arg, isMainModule, projectRoot } from "./lib.mjs";
 import { DEFAULT_ACCLIMATION_DAYS } from "./contracts.mjs";
 import { loadRaceFolder } from "./race-config.mjs";
 import { raceLocalParts, raceStart } from "./clock.mjs";
@@ -563,7 +563,7 @@ async function main() {
   );
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(e.message ?? e);
     process.exit(1);

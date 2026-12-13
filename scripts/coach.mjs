@@ -18,7 +18,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { fileURLToPath } from "node:url";
 import { loadFactsFromRoot } from "./facts.mjs";
 import { loadState, saveState, mergeAgentUpdate } from "./state.mjs";
 import { arg, isMainModule, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
@@ -230,6 +229,6 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
 // Only when run as a script: MODEL_DEFAULT is imported elsewhere (the tests
 // that check both coach paths agree on a model), and importing this file must
 // never spawn a paid session.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => { console.error("\n✗", e.message || e); process.exit(1); });
 }

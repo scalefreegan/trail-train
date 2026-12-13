@@ -28,8 +28,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { loadRaceFolder, loadRaceFolderAt, raceDir } from "./race-config.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { loadFactsFromRoot } from "./facts.mjs";
@@ -1309,7 +1308,7 @@ async function main() {
   for (const w of result.warnings) console.log(`  ⚠ ${w}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.message || e}`);
     process.exit(1);

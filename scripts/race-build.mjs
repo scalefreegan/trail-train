@@ -39,7 +39,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { fetchPublic } from "./safe-fetch.mjs";
 import { LOW_CONFIDENCE, matchAidStations, parseGpx } from "./aid-match.mjs";
 import { loadRaceFolderAt, raceDir, validateRaceJson } from "./race-config.mjs";
@@ -513,7 +513,7 @@ async function main() {
 }
 
 // Only the CLI path runs on import — buildRace above is what the API calls.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.message || e}`);
     process.exit(1);
