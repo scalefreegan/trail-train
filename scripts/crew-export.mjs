@@ -38,6 +38,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { arg, isMainModule, projectRoot } from "./lib.mjs";
+import { ASK_OWNER, isFriendBackend } from "../web/backend-env.ts";
 import { DEFAULT_ACCLIMATION_DAYS } from "./contracts.mjs";
 import { loadRaceFolder } from "./race-config.mjs";
 import { raceLocalParts, raceStart } from "./clock.mjs";
@@ -174,10 +175,31 @@ async function newestMtime(dir, exts) {
  * in a row and the second one is a file read. `TRAIL_CREW_SHELL` short-circuits
  * the whole thing with a prebuilt shell (the dev server can be pointed at one,
  * and it keeps a test from shelling out).
+ *
+ * A friend's root (gate/roots.mjs) holds data, not the build tooling: no
+ * web/node_modules, crew.html or vite.crew.config.ts. The gate passes those
+ * backends TRAIL_CREW_SHELL; without it, a root that cannot build says so
+ * (`shell_unavailable`) rather than failing inside a vite that is not there.
+ * A TRAIL_CREW_SHELL that is set but missing is the same clear error, never a
+ * fall-through to a build.
  */
 export async function ensureShell(root = ROOT, { rebuild = false } = {}) {
-  if (process.env.TRAIL_CREW_SHELL) return process.env.TRAIL_CREW_SHELL;
+  const prebuilt = (process.env.TRAIL_CREW_SHELL ?? "").trim();
+  if (prebuilt) {
+    if (!existsSync(prebuilt)) {
+      throw fail("shell_unavailable", isFriendBackend()
+        ? `the crew page is not available on this account right now — ${ASK_OWNER}`
+        : `the crew page's shell is missing (TRAIL_CREW_SHELL=${prebuilt}) — rebuild it, or unset TRAIL_CREW_SHELL to build one from web/`);
+    }
+    return prebuilt;
+  }
   const web = path.join(root, "web");
+  if (!existsSync(path.join(web, "node_modules", "vite", "bin", "vite.js"))) {
+    // (no paths in a friend's message: theirs sit under the owner's home)
+    throw fail("shell_unavailable", isFriendBackend()
+      ? `the crew page is not available on this account right now — ${ASK_OWNER}`
+      : `the crew page cannot be built here: ${web} has no node_modules — run \`npm ci\` in web/, or point TRAIL_CREW_SHELL at a prebuilt shell`);
+  }
   const shell = path.join(web, SHELL_DIR, SHELL_FILE);
   const built = await fs.stat(shell).catch(() => null);
   if (built && !rebuild) {
@@ -321,7 +343,7 @@ export async function buildCrewData(root, slug, { knobs = {}, now = new Date() }
   if (!fit) {
     throw fail(
       "no_fit",
-      "no pacing fit — web/public/strava.json has fewer than 8 usable runs. Run `npm run sync:strava` first.",
+      `no pacing fit — web/public/strava.json has fewer than 8 usable runs. ${isFriendBackend() ? "Resync first." : "Run `npm run sync:strava` first."}`,
     );
   }
   // The fitted curve is optional: projectRace falls back to the kVert anchor,
@@ -507,7 +529,7 @@ export function renderCrewHtml(shellHtml, data) {
   const json = JSON.stringify(data).replace(/</g, "\\u003c");
   const block = /(<script\b[^>]*\bid=["']crew-data["'][^>]*>)([\s\S]*?)(<\/script>)/i;
   if (!block.test(shellHtml)) {
-    throw fail("bad_shell", "crew shell has no <script id=\"crew-data\"> block — rebuild web/dist-crew");
+    throw fail("bad_shell", `crew shell has no <script id="crew-data"> block — ${isFriendBackend() ? ASK_OWNER : "rebuild web/dist-crew"}`);
   }
   return shellHtml.replace(block, (_m, open, _body, close) => `${open}${json}${close}`);
 }
