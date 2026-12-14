@@ -923,6 +923,15 @@ prints a template. Fill it in like this (mode 600 is plenty):
 - `origins`: every exact URL the app is opened at. Keep
   `http://localhost:38100`, which Trail Train.app opens and health-checks.
   The gate refuses any host not listed here.
+- `connectOrigin` (optional): the origin Strava, Oura and Google send
+  people back to after **Connect**, so it is the one redirect address you
+  register with them (steps 3–5). It must be one of `origins`. Left out, it
+  is the first `https` one, your tailnet URL (Strava, which always accepts
+  localhost, stays on localhost if you press Connect there). Pressing
+  Connect anywhere else, say on the Mac itself at `localhost`, goes through
+  `connectOrigin` and then back to where you started, so **that browser
+  must be able to open the tailnet URL**: the Mac has to be on your tailnet
+  with `tailscale serve` running (step 6).
 - `users`: the invited people. `dailyAgentRuns` overrides the default for
   one person, and `0` turns their AI runs off.
 - `port` / `ownerPort`: leave these at the defaults shown (and you can
