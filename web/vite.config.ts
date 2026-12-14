@@ -138,6 +138,68 @@ const FRIEND_FS = {
 /** True when `p` is `dir` or inside it, both taken as plain absolute paths. */
 const isInside = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + path.sep)
 
+/* Vite decides what it may serve from the path a request NAMES, then sends
+   whatever that path leads to: a symlink inside an allowed folder (a
+   friend's dep cache, their public dir) would hand over its target, the
+   owner's data included. On a friend's backend the guard below therefore
+   decides on the REAL path — every symlink followed — of the file a request
+   would get, against the same allow and deny lists. */
+
+/** `p` with every symlink resolved. A path that does not exist (yet) keeps
+    its missing tail on its deepest existing ancestor's real path, so a
+    folder Vite makes later (the dep cache) still compares equal to what
+    lands in it. A path that resolved in full is remembered. */
+const realPaths = new Map<string, string>()
+function realPathOf(p: string): string {
+  const known = realPaths.get(p)
+  if (known) return known
+  const tail: string[] = []
+  for (let cur = p; ;) {
+    try {
+      const real = path.join(fs.realpathSync(cur), ...tail)
+      if (!tail.length) realPaths.set(p, real)
+      return real
+    } catch { /* not there (yet): try its parent */ }
+    const parent = path.dirname(cur)
+    if (parent === cur) return p
+    tail.unshift(path.basename(cur))
+    cur = parent
+  }
+}
+/** The real path of the regular file `p` leads to, or null (nothing there,
+    a folder, a dangling or looping link). */
+function realFile(p: string): string | null {
+  try {
+    const real = fs.realpathSync(p)
+    return fs.statSync(real).isFile() ? real : null
+  } catch { return null }
+}
+/** Vite's default deny list (FRIEND_FS.deny's first line), for a real path. */
+const deniedName = (p: string): boolean =>
+  /^\.env/.test(path.basename(p)) || /\.(crt|pem|key|p12|pfx|cer|der)$/i.test(p) ||
+  ['.npmrc', '.yarnrc.yml'].includes(path.basename(p)) || p.split(path.sep).includes('.git')
+/** Where a friend's own static files are served from (`publicDir` below). */
+const PUBLIC_DIR = path.join(PROJECT_ROOT, 'web', 'public')
+
+/**
+ * May a friend be sent what `clean` (a decoded, normalized request path)
+ * leads to? Decided on real paths: the file it names — under `/@fs/`, or
+ * under the Vite root — must really be inside FRIEND_FS's allow list and
+ * outside the owner's data; a file in the friend's public dir must really be
+ * in it. A path that names no file (a route, a virtual module) is Vite's
+ * to answer.
+ */
+function friendMayServe(clean: string, fsPath: string): boolean {
+  const owner = OWNER_DATA.map(realPathOf)
+  const named = realFile(fsPath)
+  if (named && (deniedName(named) || owner.some((d) => isInside(named, d)) || !FRIEND_FS.allow.map(realPathOf).some((d) => isInside(named, d)))) return false
+  if (!clean.startsWith('/@fs/')) {
+    const pub = realFile(path.join(PUBLIC_DIR, clean))
+    if (pub && (deniedName(pub) || owner.some((d) => isInside(pub, d)) || !isInside(pub, realPathOf(PUBLIC_DIR)))) return false
+  }
+  return true
+}
+
 /* TRAIL_BACKEND_TOKEN — set by the gate, a fresh random value per backend
    spawn (gate/supervisor.mjs). The gate sends it as x-trail-backend-token on
    every request and WebSocket upgrade it proxies (and drops a client's copy),
@@ -222,6 +284,8 @@ function friendStaticGuard(): Plugin {
         if (clean === '/__open-in-editor' || clean.startsWith('/__open-in-editor/')) { notFound(); return }
         const fsPath = clean.startsWith('/@fs/') ? clean.slice('/@fs'.length) : path.join(__dirname, clean)
         if (owner.some((d) => isInside(fsPath, d)) || /^\.env/.test(path.basename(fsPath))) { notFound(); return }
+        // …and where it really leads, symlinks followed (friendMayServe).
+        if (!friendMayServe(clean, fsPath)) { notFound(); return }
         next()
       })
       /* Vite's own /__open-in-editor opens whatever file its query names, in
@@ -3866,7 +3930,7 @@ export default defineConfig({
   // Playwright run pointed at a temp root would still serve the developer's
   // real snapshots to the page. Identical to vite's default (<root>/public)
   // whenever the variable is unset.
-  publicDir: path.join(PROJECT_ROOT, 'web', 'public'),
+  publicDir: PUBLIC_DIR,
   // A friend's backend has its own dependency cache (TRAIL_VITE_CACHE_DIR,
   // above); everyone else keeps Vite's default.
   ...(VITE_CACHE_DIR ? { cacheDir: VITE_CACHE_DIR } : {}),

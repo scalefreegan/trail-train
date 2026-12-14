@@ -406,3 +406,40 @@ test("what a friend is told never names the owner's paths", async () => {
   assert.equal(echoed.status, 400);
   assert.ok(!echoed.body.includes(tmp) && echoed.body.includes("(app)/x.pdf"), echoed.body);
 });
+
+// Verifier: plant <friend root>/.trail/vite-cache/zz-link.json -> the owner's
+// web/public/strava.json, GET /@fs<that path> — 404, not the owner's file.
+test("a symlink in a folder a friend may read is judged by where it really leads", async () => {
+  const ownerFile = path.join(checkout, "web", "public", "strava.json");
+  await fs.mkdir(friendCacheDir, { recursive: true });
+  const inCache = path.join(friendCacheDir, "zz-link.json");
+  const inCacheDir = path.join(friendCacheDir, "zz-dir");
+  const inPublic = path.join(friendRoot, "web", "public", "zz-link.json");
+  const ownPublic = path.join(friendRoot, "web", "public", "zz-own.json");
+  await fs.symlink(ownerFile, inCache);
+  await fs.symlink(path.join(checkout, "web", "public"), inCacheDir);
+  await fs.symlink(ownerFile, inPublic);
+  await fs.writeFile(ownPublic, JSON.stringify({ [FRIEND]: "own" }));
+  try {
+    // The public dir is watched: once the friend's own new file serves, the
+    // link beside it is known to Vite too.
+    const deadline = Date.now() + 15_000;
+    while (!(await raw(friend.port, "GET", "/zz-own.json")).body.includes(FRIEND)) { // (an unknown path gets the app's page, 200)
+      assert.ok(Date.now() < deadline, "the friend's own new public file never served");
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const leaked = [];
+    for (const p of [
+      `/@fs${inCache}`, `/@fs${inCache}?raw`, `/@fs${inCache}?import`, `/@fs${inCacheDir}/strava.json`, `/@fs${inCacheDir}/oura.json?raw`,
+      "/zz-link.json", "/zz-link.json?raw",
+    ]) {
+      const r = await raw(friend.port, "GET", p);
+      if (r.body.includes(OWNER) || ![403, 404].includes(r.status)) leaked.push(`${r.status} ${p}: ${r.body.slice(0, 80)}`);
+    }
+    assert.deepEqual(leaked, [], `served to a friend:\n${leaked.join("\n")}`);
+    // what really is theirs still serves
+    assert.ok((await raw(friend.port, "GET", "/zz-own.json")).body.includes(FRIEND));
+  } finally {
+    for (const p of [inCache, inCacheDir, inPublic, ownPublic]) await fs.rm(p, { force: true });
+  }
+});
