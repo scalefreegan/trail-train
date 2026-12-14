@@ -42,9 +42,25 @@ property dashUrl : "http://localhost:38100"
 property killPattern : "/Users/brooks/Documents/git/trail-train/web/node_modules/.bin/vite($| --)"
 -- The gate, as the helper starts it: `node` with this absolute path and no
 -- arguments, so a worktree's gate (or one started by hand as a relative
--- `node gate/server.mjs`) never matches. Its backends are not matched by
--- either pattern: the gate stops them itself.
+-- `node gate/server.mjs`) never matches. A running gate stops its own
+-- backends.
 property gatePattern : "/Users/brooks/Documents/git/trail-train/gate/server.mjs$"
+-- A backend a KILLED gate left running (kill -9, Force Quit): the gate
+-- starts each one exactly as `<node> <this checkout>/web/node_modules/vite/
+-- bin/vite.js --port <n> --host 127.0.0.1 --strictPort` (gate/supervisor.mjs,
+-- viteCommand), detached, so with its gate gone its parent is launchd (pid 1).
+-- Matched only then (pgrep -P 1) and only with exactly those arguments: a
+-- live gate's backends, and this checkout's ordinary `npm run dev` (argv
+-- node_modules/.bin/vite, its parent npm), never match. The owner's one
+-- holds 38110, where the next gate's owner backend has to start. (A gate
+-- starting up ends these itself too, from ~/.trail-train/backends; this is
+-- for a launch that finds no gate at all, only what one left.)
+property orphanPattern : "^[^ ]+ /Users/brooks/Documents/git/trail-train/web/node_modules/vite/bin/vite\\.js --port [0-9]+ --host 127\\.0\\.0\\.1 --strictPort$"
+-- Ends each one: its children's groups first (a coach run leads its own,
+-- and once the vite is gone it could no longer be found), then its own
+-- group; TERM, and KILL to whatever is still there after 5 s. Run by /bin/sh
+-- with the pattern as $1 (stopOrphanBackends).
+property orphanStop : "alive() { for c; do kill -0 -- -$c 2>/dev/null || kill -0 $c 2>/dev/null && return 0; done; return 1; }; sig() { s=$1; shift; for c; do kill -$s -- -$c 2>/dev/null || kill -$s $c 2>/dev/null; done; }; for p in $(pgrep -P 1 -f \"$1\"); do t=$(pgrep -P $p; echo $p); sig TERM $t; i=0; while [ $i -lt 20 ] && alive $t; do sleep 0.25; i=$((i+1)); done; alive $t && sig KILL $t; done; true"
 property wasUp : false
 -- set at each launch from gateConfigured(); the helper decides by the same file
 property gated : false
@@ -204,7 +220,7 @@ end openDashboard
 -- or a stranger on the port, is never touched. A click while the app is
 -- running (reopen) still just focuses the tab.
 on stopExistingServer()
-	if not (serverRunning(killPattern) or serverRunning(gatePattern)) then return -- none of ours running
+	if not (serverRunning(killPattern) or serverRunning(gatePattern) or orphansRunning()) then return -- none of ours running
 	try
 		do shell script "echo " & quoted form of ("[launcher] fresh launch: stopping the running server " & (current date)) & " >> ~/Library/Logs/TrailTrain.log"
 	end try
@@ -228,13 +244,32 @@ on serverRunning(pattern)
 	end try
 end serverRunning
 
+on orphansRunning()
+	try
+		do shell script "pgrep -P 1 -f " & quoted form of orphanPattern
+		return true
+	on error
+		return false
+	end try
+end orphansRunning
+
+-- Backends a killed gate left running (orphanPattern); returns once they are
+-- gone (at most ~5 s: TERM, then KILL).
+on stopOrphanBackends()
+	try
+		do shell script "/bin/sh -c " & quoted form of orphanStop & " sh " & quoted form of orphanPattern
+	end try
+end stopOrphanBackends
+
 -- Stop this checkout's server, whichever kind is up. vite by its command
 -- line, as always. The gate through its process group: the helper starts it
 -- as a group leader, and TERM lets it stop the backends it started before it
 -- exits (each leads its own group, so a coach run mid-flight goes with its
 -- vite). KILL gives it no such chance, so then its children's groups go
 -- first. A gate that does not lead a group (started under npm) has no group
--- of its own to signal, and only the gate is signalled.
+-- of its own to signal, and only the gate is signalled. Backends a killed
+-- gate left behind go too, whatever the signal (stopOrphanBackends escalates
+-- by itself).
 on stopServers(sig)
 	try
 		do shell script "pkill -" & sig & " -f " & quoted form of killPattern
@@ -244,6 +279,7 @@ on stopServers(sig)
 	try
 		do shell script "for p in $(pgrep -f " & quoted form of gatePattern & "); do " & kids & "kill -" & sig & " -- -$p 2>/dev/null || kill -" & sig & " $p; done"
 	end try
+	stopOrphanBackends()
 end stopServers
 
 on portBound()

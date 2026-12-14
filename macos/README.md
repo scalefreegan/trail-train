@@ -59,6 +59,12 @@ launch:
   group. The gate then stops its backends (each in its own group, along
   with anything they spawned) before it exits. If it's still there after
   10 s, its backends' groups are killed and then the gate itself.
+- **A gate killed outright** (kill -9, Force Quit) leaves its backends
+  running, the owner's still on 38110. The next gate ends them itself (it
+  writes each one down in `~/.trail-train/backends/`), and a fresh launch
+  or Quit also ends any vite started exactly as the gate starts them whose
+  parent is now launchd: its detached runs first, TERM, then KILL after
+  5 s. A live gate's backends and a plain `npm run dev` never match.
 - The gate must answer at `http://localhost:38100`: keep that in
   gate.json's `origins` and leave `port` at its default. The runner logs a
   warning if `origins` lacks it.
