@@ -703,6 +703,48 @@ test("runIntake: a write failure after validation still parks the raw output ins
   );
 });
 
+test("runIntake on a friend's backend: every source refused and nothing uploaded — stops before the agent, so no paid run is used", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  // A friend's backend (web/backend-env.ts isFriendBackend): its agent has no
+  // WebFetch, and loopback is refused before connecting (safe-fetch.mjs).
+  const saved = process.env.TRAIL_SECRETS_HOME;
+  process.env.TRAIL_SECRETS_HOME = path.join(tmp, "secrets");
+  t.after(() => { if (saved === undefined) delete process.env.TRAIL_SECRETS_HOME; else process.env.TRAIL_SECRETS_HOME = saved; });
+
+  let agentRuns = 0;
+  const steps = [];
+  const draft = await loadDraft();
+  await assert.rejects(
+    runIntake({
+      root: tmp,
+      siteUrl: DEAD_SITE,
+      extraUrls: ["http://169.254.169.254/latest/"],
+      year: 2027,
+      runAgent: async (...a) => { agentRuns++; return cannedAgent(draft)(...a); },
+      onProgress: (e) => steps.push(`${e.step}:${e.status}`),
+    }),
+    (e) => {
+      assert.match(e.message, /None of the race's pages could be fetched \(.*not a public address.*\)/);
+      assert.match(e.message, /no run was used/);
+      return true;
+    },
+  );
+  assert.equal(agentRuns, 0, "the agent never ran");
+  assert.ok(!steps.includes("agent:start"), steps.join(" "));
+
+  // One upload is something to read: the run goes ahead.
+  const upDir = path.join(tmp, ".trail", "uploads");
+  await fs.mkdir(upDir, { recursive: true });
+  await fs.writeFile(path.join(upDir, "manual.gpx"), '<?xml version="1.0"?><gpx version="1.1"></gpx>');
+  await runIntake({
+    root: tmp, siteUrl: DEAD_SITE, year: 2027,
+    uploads: [{ name: "manual.gpx", path: path.join(upDir, "manual.gpx") }],
+    runAgent: async (...a) => { agentRuns++; return cannedAgent(draft)(...a); },
+  });
+  assert.equal(agentRuns, 1);
+});
+
 /* ================= the quick form: a tune-up race (PRD-v2 §3) ================= */
 
 /** The A race a tune-up hangs off. Minimal but valid — quickCreateRace reads
