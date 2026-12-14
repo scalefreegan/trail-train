@@ -6,6 +6,7 @@
 // supervisor); every port is ephemeral.
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -464,8 +465,13 @@ test('while a backend boots: page loads get a self-refreshing "starting" page, f
   const page = await g.call({ path: '/', headers: { ...NAV, cookie: `tt_session=${session}` } })
   assert.equal(page.status, 503)
   assert.match(page.text, /Starting your app/)
-  assert.match(page.text, /http-equiv="refresh"/)
-  assert.ok(page.headers['content-security-policy'])
+  // reloads from script (a meta refresh never re-asks for an address with a
+  // #fragment), allowed by exactly its hash; the meta is for no script only
+  const script = page.text.match(/<script>(.*)<\/script>/)[1]
+  assert.match(script, /location\.reload\(\)/)
+  const hash = createHash('sha256').update(script).digest('base64')
+  assert.ok(page.headers['content-security-policy'].includes(`script-src 'sha256-${hash}'`), page.headers['content-security-policy'])
+  assert.match(page.text, /<noscript><meta http-equiv="refresh" content="2;url=\/"><\/noscript>/)
   const api = await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })
   assert.equal(api.status, 503)
   assert.equal(api.json.code, 'starting')
@@ -492,7 +498,7 @@ test('the owner\'s "starting" page says why once it has waited ten seconds, and 
   assert.match(page.text, /taking longer than usual/)
   assert.match(page.text, /already taken by pid 4242, which no gate here started — stop it \(kill 4242\)/)
   assert.match(page.text, /\/Users\/owner\/\.trail-train\/logs\/owner\.log/)
-  assert.match(page.text, /http-equiv="refresh"/, 'and it keeps trying')
+  assert.match(page.text, /location\.reload\(\)/, 'and it keeps trying')
   owner.lastError = null
   assert.match((await load(session)).text, /still booting/, 'no error yet: says so, with the log')
 

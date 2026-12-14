@@ -23,7 +23,7 @@ import {
   NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
 } from './http-util.mjs'
-import { LOGIN_CSP, PAGE_CSP, alreadyLinkedPage, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
+import { LOGIN_CSP, PAGE_CSP, STARTING_CSP, alreadyLinkedPage, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
 import { proxyHttp, proxyUpgrade, refuseUpgrade } from './proxy.mjs'
 import { ensureRoot, personPaths } from './roots.mjs'
 import { SESSION_TTL_MS } from './store.mjs'
@@ -283,7 +283,7 @@ export function createGate({
       const waited = b?.notReadySince != null ? Date.now() - b.notReadySince : 0
       const slow = (b?.failures ?? 0) > 1 || waited >= SAY_WHY_AFTER_MS
       const problem = who?.access.owner && waited >= SAY_WHY_AFTER_MS ? { error: b.lastError ?? null, log: b.logFile ?? null } : null
-      return sendHtml(res, 503, startingPage({ slow, problem }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
+      return sendHtml(res, 503, startingPage({ url: safeNext(req.url), slow, problem }), { 'content-security-policy': STARTING_CSP, 'retry-after': '2' })
     }
     sendJson(res, 503, { code: 'starting', error: 'Your Trail Train is starting. Try again in a moment.' }, { 'retry-after': '2' })
   }
