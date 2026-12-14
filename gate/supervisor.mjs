@@ -254,7 +254,8 @@ export function answers(port, pathName, token, timeoutMs) {
     const t = setTimeout(() => req.destroy(), timeoutMs)
     req.on('timeout', () => req.destroy())
     req.on('error', () => resolve(false))
-    req.on('close', () => clearTimeout(t))
+    // (no answer by the time it closes, however it closed: none came)
+    req.on('close', () => { clearTimeout(t); resolve(false) })
   })
 }
 
