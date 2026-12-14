@@ -75,14 +75,20 @@ export function useConnections(enabled: boolean): ConnectionsAnswer {
 
 /** As askConnections: one request shared by everything that asks together. */
 let meInFlight: Promise<Me> | null = null;
+/** The last answer, so a panel opened later (the intake dialog, after
+    person.ts asked at startup) renders for this person from its first frame.
+    A different person is a new page load, so it never outlives them. */
+let meKnown: Me | null = null;
 
 export function askMe(): Promise<Me> {
-  meInFlight ??= getJson<Me>("/__gate/me").finally(() => { meInFlight = null; });
+  meInFlight ??= getJson<Me>("/__gate/me")
+    .then((d) => (meKnown = d))
+    .finally(() => { meInFlight = null; });
   return meInFlight;
 }
 
 export function useMe(enabled: boolean): Me | null {
-  const [me, setMe] = useState<Me | null>(null);
+  const [me, setMe] = useState<Me | null>(() => (enabled ? meKnown : null));
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
