@@ -429,10 +429,19 @@ export function createSupervisor({
     b.port = port
     b.token = crypto.randomBytes(32).toString('base64url')
     const { command: cmd, args, cwd } = command({ port })
-    fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 })
     const logFile = path.join(logsDir, `${b.key}.log`)
-    const fd = fs.openSync(logFile, 'a', 0o600)
-    fs.writeSync(fd, `\n--- ${new Date().toISOString()} gate: starting backend "${b.key}" on 127.0.0.1:${port}${b.spec.env.TRAIL_PROJECT_ROOT ? ` (root ${b.spec.env.TRAIL_PROJECT_ROOT})` : ' (root = the checkout)'}\n`)
+    // A log that cannot be opened or written (a full disk, too many open
+    // files) is this backend's failure, retried with backoff like any other —
+    // never a throw out of here, which would end the whole gate.
+    let fd
+    try {
+      fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 })
+      fd = fs.openSync(logFile, 'a', 0o600)
+      fs.writeSync(fd, `\n--- ${new Date().toISOString()} gate: starting backend "${b.key}" on 127.0.0.1:${port}${b.spec.env.TRAIL_PROJECT_ROOT ? ` (root ${b.spec.env.TRAIL_PROJECT_ROOT})` : ' (root = the checkout)'}\n`)
+    } catch (e) {
+      if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* already gone */ } }
+      return crashed(b, `could not open its log ${logFile}: ${e.message}`)
+    }
     let proc
     try {
       // The child writes straight into the log file; the gate never buffers
@@ -442,7 +451,7 @@ export function createSupervisor({
       return crashed(b, `could not spawn: ${e.message}`)
     } finally {
       // The child holds its own copy of the descriptor.
-      fs.closeSync(fd)
+      try { fs.closeSync(fd) } catch { /* nothing to keep it open for */ }
     }
     b.proc = proc
     b.exited = false
@@ -579,8 +588,30 @@ export function createSupervisor({
     b.state = 'backoff'
     b.lastError = why
     log(`[gate] backend "${b.key}" ${why}; restarting in ${delay} ms (see ${path.join(logsDir, `${b.key}.log`)})`)
-    b.timer = setTimeout(() => launch(b), delay)
+    b.timer = setTimeout(() => start(b), delay)
     b.timer.unref?.()
+  }
+
+  /**
+   * `launch`, which nobody awaits (ensure returns at once; a restart runs off
+   * a timer). Anything it throws that it did not already turn into a crash is
+   * made one here, for this backend alone: unhandled, the rejection would
+   * reach the gate's uncaughtException handler, which stops everybody's.
+   */
+  function start(b) {
+    launch(b).catch((e) => {
+      if (b.stopping) return
+      const why = `could not start: ${e.message}`
+      // Spawned already: kill it, and its exit is the crash (onExit) — a
+      // second process under this key must never be launched beside it.
+      if (b.proc) {
+        b.proc.endedBecause = why
+        log(`[gate] backend "${b.key}" ${why} — killing pid ${b.proc.pid} to start it again`)
+        signalTree(treeOf(b.proc.pid, processTableSync()), 'SIGKILL')
+        return
+      }
+      crashed(b, why)
+    })
   }
 
   return {
@@ -593,7 +624,7 @@ export function createSupervisor({
       if (b) return view(b)
       b = { key: spec.key, spec, state: 'starting', port: null, proc: null, exited: false, stopping: false, failures: 0, readyAt: null, notReadySince: Date.now(), timer: null, lastError: null, waiters: new Set() }
       backends.set(spec.key, b)
-      launch(b)
+      start(b)
       return view(b)
     },
 
