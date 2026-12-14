@@ -100,6 +100,18 @@ export function notInvitedPage() {
   })
 }
 
+/** A second Google account signed in with an address that is already
+ *  linked to another one (store.mjs, pinOf). */
+export function alreadyLinkedPage() {
+  return shell({
+    title: 'Already linked · Trail Train',
+    body: `<h1>Already linked</h1>
+<p class="lede">This email is already linked to another Google account — ask the owner of this Trail Train.</p>
+<p>Each address signs in with the Google account that first used it here, and no second account was made for it.</p>
+<p><a class="button" href="/__gate/login">Try another Google account</a></p>`,
+  })
+}
+
 /**
  * Shown while the person's own app process boots; refreshes itself.
  * `problem` (the owner's page only, after a while) is the supervisor's last

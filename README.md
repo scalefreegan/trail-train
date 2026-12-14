@@ -1000,6 +1000,16 @@ logs to `~/.trail-train/logs/<id>.log`, yours to `owner.log`.
 An account belongs to a Google identity, not to an address. If they later
 change the address on that Google account, update `gate.json` to match.
 
+Each address is pinned to the first Google account that signs in with it,
+yours included. A different Google account presenting the same address is
+refused with "this email is already linked to another Google account — ask
+the owner", and the gate's log names that account's `sub`. To move or reset
+a pin, quit the app (or stop the gate) first, since the gate keeps
+`~/.trail-train/users.json` in memory while it runs. Then either rename the
+entry's key (the old `sub`) to the new `sub`, which hands the account and
+its data to the new Google account, or delete the entry, which lets the next
+Google account that signs in with the address start a fresh account.
+
 ### Removing someone
 
 Take their entry out of `users`. That is immediate: their next request

@@ -55,6 +55,7 @@
       return res.json().catch(function () { return {} }).then(function (body) {
         if (res.ok) return window.location.replace(body.next || '/')
         if (body.code === 'not_invited') return window.location.replace('/__gate/not-invited')
+        if (body.code === 'email_taken') return window.location.replace('/__gate/already-linked')
         say(body.error || 'Sign-in did not work. Try again.')
       })
     }, function () {

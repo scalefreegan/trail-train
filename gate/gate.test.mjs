@@ -127,6 +127,31 @@ test('sign-in refusals over HTTP: no nonce cookie, someone else\'s nonce, a bad 
   assert.equal(r.status, 200, 'refusals before the token checked out spent nothing: the same token with everything right does sign in')
 })
 
+test('an email is one account: a second Google account with an allowlisted address — the owner\'s too — is refused with a page that says why', async (t) => {
+  const g = await startGate(t)
+  const friend = await g.signIn({ email: FRIEND, sub: 'friend-sub-1' })
+  assert.equal(friend.res.status, 200)
+  const owner = await g.signIn({ email: OWNER })
+  assert.equal(owner.res.status, 200)
+
+  for (const [email, sub] of [[FRIEND, 'friend-sub-2'], [OWNER, 'owner-sub-2']]) {
+    const r = await g.signIn({ email, sub })
+    assert.deepEqual([r.res.status, r.res.json.code], [403, 'email_taken'], email)
+    assert.match(r.res.json.error, /already linked to another Google account — ask the owner/)
+    assert.equal(r.session, undefined, 'no session for it')
+  }
+  await g.store.flush()
+  const users = JSON.parse(fs.readFileSync(path.join(g.home, 'users.json'), 'utf8'))
+  assert.deepEqual(Object.values(users).map((u) => u.email).sort(), [FRIEND, OWNER].sort(), 'no second account was made')
+  assert.ok(g.logs.some((l) => /different Google account \(sub friend-sub-2\)/.test(l)), 'the log names the refused sub for the owner')
+
+  const page = await g.call({ path: '/__gate/already-linked', headers: NAV })
+  assert.equal(page.status, 200)
+  assert.match(page.text, /already linked to another Google account — ask the owner/)
+  // The pinned accounts still sign in.
+  assert.equal((await g.signIn({ email: FRIEND, sub: 'friend-sub-1' })).res.status, 200)
+})
+
 test('an oversized sign-in body is answered 413, not with a dropped connection', async (t) => {
   const g = await startGate(t)
   const abc = cookieValue((await g.call({ path: '/__gate/login' })).headers['set-cookie'], 'tt_nonce')

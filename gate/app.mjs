@@ -23,7 +23,7 @@ import {
   NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
 } from './http-util.mjs'
-import { LOGIN_CSP, PAGE_CSP, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
+import { LOGIN_CSP, PAGE_CSP, alreadyLinkedPage, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
 import { proxyHttp, proxyUpgrade, refuseUpgrade } from './proxy.mjs'
 import { ensureRoot, personPaths } from './roots.mjs'
 import { SESSION_TTL_MS } from './store.mjs'
@@ -104,7 +104,9 @@ export function createGate({
     const s = await store.touchSession(token)
     if (!s) return null
     const user = store.userBySub(s.sub)
-    if (!user) {
+    // No account any more, or a second account on an address another
+    // account holds (store.mjs, pinOf): the session counts for nothing.
+    if (!user || !store.holdsEmail(s.sub)) {
       await store.endSession(token)
       return null
     }
@@ -162,7 +164,7 @@ export function createGate({
 
   /** May this connection's session still reach `key` under `cfg`? */
   function stillAllowed({ key, sub, token }, cfg) {
-    if (!store.sessionAlive(token)) return false
+    if (!store.sessionAlive(token) || !store.holdsEmail(sub)) return false
     const user = store.userBySub(sub)
     const access = user && accessFor(cfg, user.email)
     return !!access && keyFor(access, user) === key
@@ -325,6 +327,10 @@ export function createGate({
       return sendHtml(res, 200, notInvitedPage(), { 'content-security-policy': PAGE_CSP })
     }
 
+    if (get && pathname === '/__gate/already-linked') {
+      return sendHtml(res, 200, alreadyLinkedPage(), { 'content-security-policy': PAGE_CSP })
+    }
+
     if (req.method === 'POST' && pathname === '/__gate/google') return signIn(req, res, cfg, secure)
 
     if (req.method === 'POST' && pathname === '/__gate/logout') {
@@ -442,7 +448,15 @@ export function createGate({
       // the address. Turning someone away should leave no trace of them.
       return sendJson(res, 403, { code: 'not_invited', error: 'This Trail Train is invite-only — ask its owner for access.' })
     }
-    const { user, created } = await store.upsertUser({ sub: identity.sub, email: normEmail(identity.email) })
+    const up = await store.upsertUser({ sub: identity.sub, email: normEmail(identity.email) })
+    if (up.taken) {
+      // The address belongs to the Google account that first signed in with
+      // it (store.mjs, pinOf). Said in the log, with the new account's sub,
+      // so the owner can hand the account over — or reset it — in users.json.
+      log(`[gate] refused a sign-in as ${normEmail(identity.email)}: that address is linked to account ${up.taken.id}, and this was a different Google account (sub ${identity.sub}) — README, "Sharing it", says how to move or reset the link`)
+      return sendJson(res, 403, { code: 'email_taken', error: 'This email is already linked to another Google account — ask the owner of this Trail Train.' })
+    }
+    const { user, created } = up
     if (created) log(`[gate] new account ${user.id} for ${user.email}`)
     if (!access.owner) await ensureRoot({ home, id: user.id, checkout })
     // A session cookie the browser already held (somebody else's, on a shared

@@ -35,6 +35,54 @@ test('an account per Google sub: created once, email refreshed, ids distinct and
   assert.equal(reopened.userBySub('sub-b').id, b.user.id, 'survives a restart')
 })
 
+test('an email is pinned to the first Google account that signs in with it; the owner resets the pin in users.json', async (t) => {
+  const home = await tmpDir(t)
+  let now = Date.UTC(2026, 11, 14, 9)
+  const store = await openStore(home, { clock: () => now })
+  const a = await store.upsertUser({ sub: 'sub-a', email: 'a@example.test' })
+  now += 1000
+  const b = await store.upsertUser({ sub: 'sub-b', email: 'a@example.test' })
+  assert.deepEqual(b, { taken: { id: a.user.id } }, 'a second Google account with the same address is refused')
+  assert.equal(store.userBySub('sub-b'), null, 'and nothing is made for it')
+  // An existing account cannot move onto an address another account holds.
+  await store.upsertUser({ sub: 'sub-c', email: 'c@example.test' })
+  assert.deepEqual(await store.upsertUser({ sub: 'sub-c', email: 'a@example.test' }), { taken: { id: a.user.id } })
+  assert.equal(store.userBySub('sub-c').email, 'c@example.test')
+  assert.equal((await store.upsertUser({ sub: 'sub-a', email: 'a@example.test' })).user.id, a.user.id, 'the pinned account still signs in')
+  await store.flush()
+  const file = path.join(home, 'users.json')
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).sort(), ['sub-a', 'sub-c'])
+
+  // Reset by deleting the entry (gate stopped): the next account starts fresh.
+  const users = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete users['sub-a']
+  fs.writeFileSync(file, JSON.stringify(users))
+  const afterDelete = await openStore(home, { clock: () => now })
+  const fresh = await afterDelete.upsertUser({ sub: 'sub-b', email: 'a@example.test' })
+  assert.equal(fresh.created, true)
+  assert.notEqual(fresh.user.id, a.user.id)
+
+  // Handed over by re-keying the entry to the new account's sub: same account, same data.
+  const users2 = JSON.parse(fs.readFileSync(file, 'utf8'))
+  users2['sub-d'] = users2['sub-b']
+  delete users2['sub-b']
+  fs.writeFileSync(file, JSON.stringify(users2))
+  const afterMove = await openStore(home, { clock: () => now })
+  const moved = await afterMove.upsertUser({ sub: 'sub-d', email: 'a@example.test' })
+  assert.deepEqual([moved.created, moved.user.id], [false, fresh.user.id])
+})
+
+test('two accounts already holding one address (from before the pin): the older keeps it', async (t) => {
+  const home = await tmpDir(t)
+  fs.writeFileSync(path.join(home, 'users.json'), JSON.stringify({
+    'sub-new': { id: 'bbbbbbbbbbbb', email: 'x@example.test', createdAt: '2026-12-02T00:00:00.000Z' },
+    'sub-old': { id: 'aaaaaaaaaaaa', email: 'x@example.test', createdAt: '2026-12-01T00:00:00.000Z' },
+  }))
+  const store = await openStore(home)
+  assert.equal((await store.upsertUser({ sub: 'sub-old', email: 'x@example.test' })).user.id, 'aaaaaaaaaaaa')
+  assert.deepEqual(await store.upsertUser({ sub: 'sub-new', email: 'x@example.test' }), { taken: { id: 'aaaaaaaaaaaa' } })
+})
+
 test('a session: created, found, slid at most hourly, expired after 30 idle days', async (t) => {
   const home = await tmpDir(t)
   let now = Date.UTC(2026, 11, 13, 12)
