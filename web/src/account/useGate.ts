@@ -87,6 +87,30 @@ export function askMe(): Promise<Me> {
   return meInFlight;
 }
 
+/* Terminal commands and file paths are for whoever can act on them: the
+   ungated app, and behind the gate its owner. A friend gets the gated wording,
+   and so does anyone the gate has not named yet. */
+
+/** For code outside React; see useTerminalHints. */
+export const terminalHints = (): boolean => !injectedGated() || meKnown?.owner === true;
+
+/** null until the backend has said whether it is gated. */
+export function useTerminalHints(): boolean | null {
+  const gated = useGated();
+  const [owner, setOwner] = useState(() => meKnown?.owner === true);
+  useEffect(() => {
+    if (gated !== true) return;
+    let cancelled = false;
+    // person.ts has usually asked before the first render
+    void (meKnown ? Promise.resolve(meKnown) : askMe()).then(
+      (me) => { if (!cancelled) setOwner(me.owner); },
+      () => {},
+    );
+    return () => { cancelled = true; };
+  }, [gated]);
+  return gated == null ? null : !gated || owner;
+}
+
 export function useMe(enabled: boolean): Me | null {
   const [me, setMe] = useState<Me | null>(() => (enabled ? meKnown : null));
   useEffect(() => {

@@ -11,6 +11,10 @@ export function StravaSetupSteps() {
   const gated = useGated();
   if (gated == null) return null;
   if (gated) return <ConnectService service="strava" />;
+  return <StravaCommands />;
+}
+
+export function StravaCommands() {
   return (
     <ol style={olStyle}>
       <li>
@@ -48,6 +52,10 @@ export function OuraSetupSteps() {
   const gated = useGated();
   if (gated == null) return null;
   if (gated) return <ConnectService service="oura" />;
+  return <OuraCommands />;
+}
+
+export function OuraCommands() {
   return (
     <ol style={olStyle}>
       <li>
@@ -76,6 +84,10 @@ export function GoogleSetupSteps() {
   const gated = useGated();
   if (gated == null) return null;
   if (gated) return <ConnectService service="google" />;
+  return <GoogleCommands />;
+}
+
+export function GoogleCommands() {
   return (
     <ol style={olStyle}>
       <li>

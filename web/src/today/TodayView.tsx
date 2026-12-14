@@ -7,8 +7,8 @@ import {
   briefAgeDays, connectionNotices, leadSentences, loadStanding, localDay, readBrief,
   recoveryStanding, upcomingDays, type BriefDay, type ConnectionNotice, type Tone,
 } from "./standing";
-import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
-import { useConnections, useGated } from "../account/useGate";
+import { GoogleSetupSteps, OuraSetupSteps, GoogleCommands, OuraCommands } from "../setup/steps";
+import { useConnections, useGated, useTerminalHints } from "../account/useGate";
 import { ConnectService } from "../account/ConnectButton";
 import { codeBlock, olStyle } from "../setup/styles";
 
@@ -307,6 +307,7 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const calendar = notice.kind === "calendar";
   const what = calendar ? "calendar" : "ring";
   const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
   const connections = useConnections(gated);
   const service = calendar ? "google" : "oura";
   const unavailable = connections.data?.[service]?.available === false;
@@ -319,6 +320,7 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
     </button>
   );
   const Full = calendar ? GoogleSetupSteps : OuraSetupSteps;
+  const Commands = calendar ? GoogleCommands : OuraCommands;
   return (
     <div
       className="today-card" role="group" aria-label={`${what} connection`}
@@ -345,6 +347,12 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
             <>
               {notice.mode === "reconnect" && !calendar && <p>Open the Oura app on your phone and let the ring sync. Still nothing? Reconnect.</p>}
               <Full />
+              {hints && (
+                <details>
+                  <summary>Or from a terminal, in the project's web folder</summary>
+                  <Commands />
+                </details>
+              )}
               <p>Then pull the data in:</p>
               {resync}
             </>

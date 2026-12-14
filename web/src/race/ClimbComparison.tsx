@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { useUnits, useMeasuredWidth } from "../data";
 import { SectionTag, Contours } from "../atoms";
 import { useClimbs, useCourse } from "./useRaceData";
-import { useGated } from "../account/useGate";
+import { useTerminalHints } from "../account/useGate";
 import { useRacePlan } from "./useRacePlan";
 import type { Course, RaceClimb, TrainingClimb } from "./types";
 
@@ -321,7 +321,7 @@ function MiniProfile({ climb, course, windowMi, sharedSpanFt }: {
 /* ---- the view ---- */
 
 export function ClimbComparison() {
-  const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
   const u = useUnits();
   const { course } = useCourse();
   const { climbs, missing, error } = useClimbs();
@@ -383,9 +383,9 @@ export function ClimbComparison() {
         {missing && training.length === 0 ? (
           <div style={{ padding: "28px 26px", position: "relative" }}>
             <span className="eyebrow" style={{ color: "var(--ember)" }}>
-              {gated
-                ? "no climbs yet — connect strava in settings → connections, then resync from the top bar"
-                : "no climbs.json — run `npm run sync:streams` to pull elevation streams from strava"}
+              {hints
+                ? "no climbs.json — run `npm run sync:streams` to pull elevation streams from strava"
+                : "no climbs yet — connect strava in settings → connections, then resync from the top bar"}
             </span>
           </div>
         ) : (

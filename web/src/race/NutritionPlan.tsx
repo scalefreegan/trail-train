@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { useGated } from "../account/useGate";
+import { useTerminalHints } from "../account/useGate";
 import { useMeasuredWidth, useRefresh, useUnits } from "../data";
 import { SectionTag } from "../atoms";
 import { useRacePlan } from "./useRacePlan";
@@ -372,7 +372,7 @@ function LegRow({ seg, caf, clock, first, show, open, onToggle }: {
 /* ---- the view ---- */
 
 export function NutritionPlan() {
-  const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
   const u = useUnits();
   const { race } = useRacePlan();
   const { course, missing, error, proj, nutrition, fuelPlan, raceStart, timeZone, clock, sun,
@@ -555,9 +555,9 @@ export function NutritionPlan() {
             case, so a real failure doesn't get two overlapping messages. */}
         {nutritionSource === "default" && !nutritionError && (
           <div style={{ fontSize: 12.5, color: "var(--ember)", lineHeight: 1.5 }}>
-            {gated
-              ? "using default fueling constants — this race has no fuel plan of its own yet"
-              : <>using default fueling constants — races/{raceConfig.slug}/nutrition.json missing</>}
+            {hints
+              ? <>using default fueling constants — races/{raceConfig.slug}/nutrition.json missing</>
+              : "using default fueling constants — this race has no fuel plan of its own yet"}
           </div>
         )}
         {nutritionError && <div role="alert" style={{ fontSize: 12.5, color: "var(--ember)", lineHeight: 1.5 }}>{nutritionError}</div>}
@@ -1163,7 +1163,7 @@ export function NutritionPlan() {
               expected projection — move the pacing controls in the planner and the legs, the drop bags and the caffeine
               schedule all follow.
             </span>
-        {gated ? (
+        {!hints ? (
           <>
             <span>
               Course, aid stations and sun times come from the built course; rates, phases, flask and gel constants

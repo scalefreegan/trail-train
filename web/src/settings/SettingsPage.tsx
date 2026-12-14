@@ -18,7 +18,7 @@ import { usePersistentState, useRefresh, type CoachContext, type TemporaryContex
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS, PHYSIOLOGY_KEYS, type PhysiologyKey } from "../contracts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 import { AccountSection } from "../account/AccountSection";
-import { injectedGated } from "../account/useGate";
+import { injectedGated, terminalHints, useTerminalHints } from "../account/useGate";
 import { SETTINGS_TABS, SETTINGS_TAB_LABEL, type SettingsRoute, type SettingsTab } from "./route";
 
 type Goals = {
@@ -263,7 +263,7 @@ async function fetchSettings(): Promise<SettingsPayload> {
   if (!r.ok) {
     const body = await r.json().catch(() => null);
     throw new Error(body?.error ?? (r.status === 404
-      ? injectedGated() ? "settings are unavailable — try again in a moment" : "settings endpoint unavailable — restart the dev server"
+      ? terminalHints() ? "settings endpoint unavailable — restart the dev server" : "settings are unavailable — try again in a moment"
       : `settings unavailable (${r.status})`));
   }
   return (await r.json()) as SettingsPayload;
@@ -318,6 +318,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   // behind the accounts gate: the page's own flag, so sign out is there even
   // when the settings cannot be read; else the payload's word
   const [gated, setGated] = useState(() => injectedGated() === true);
+  const hints = useTerminalHints() === true;
   // set by sign out once the athlete has agreed to lose their edits, so the
   // browser does not ask a second time on the way to the sign-in page
   const signingOutRef = useRef(false);
@@ -634,9 +635,9 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
         setSyncingCalendar(true);
         const sync = await fetch("/api/calendar-sync", { method: "POST" })
           .then(async (r): Promise<{ ok: boolean; error?: string; warnings?: string[] }> => {
-            if (r.status === 404) return { ok: false, error: injectedGated()
-              ? "the calendar sync is not available yet — ask the owner of this Trail Train"
-              : "the app needs a restart to pick up the calendar sync" };
+            if (r.status === 404) return { ok: false, error: terminalHints()
+              ? "the app needs a restart to pick up the calendar sync"
+              : "the calendar sync is not available yet — ask the owner of this Trail Train" };
             if (!r.ok) return { ok: false, error: `the sync answered ${r.status}` };
             return r.json();
           })
@@ -750,16 +751,16 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
       <Block>
         <Eyebrow>physiology · yours, not the race's</Eyebrow>
         <Hint style={{ marginTop: 0, marginBottom: 12 }}>
-          {gated
-            ? "the numbers the race plan needs about your body and where it lives"
-            : <>the numbers the race plan needs about your body and where it lives (config/profile.json,
-              gitignored) · they used to be hard-coded in a race folder and in the pacing model</>}
+          {hints
+            ? <>the numbers the race plan needs about your body and where it lives (config/profile.json,
+              gitignored) · they used to be hard-coded in a race folder and in the pacing model</>
+            : "the numbers the race plan needs about your body and where it lives"}
         </Hint>
         {calendarError && (
           <p style={{ fontSize: 11.5, color: "var(--ember)", marginBottom: 10 }}>
-            {gated
-              ? "your athlete file is damaged — physiology edits are disabled. Ask the owner of this Trail Train to fix it."
-              : "config/profile.json could not be parsed — physiology edits are disabled until it is fixed by hand"}
+            {hints
+              ? "config/profile.json could not be parsed — physiology edits are disabled until it is fixed by hand"
+              : "your athlete file is damaged — physiology edits are disabled. Ask the owner of this Trail Train to fix it."}
           </p>
         )}
         {physiologyNote && (
@@ -822,7 +823,7 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
       <Block>
         <Eyebrow>goals · when no race is active</Eyebrow>
         <Hint style={{ marginTop: 0, marginBottom: 12 }}>
-          what the coach trains you toward between races{gated ? "" : " (config/goals.json)"} · the volume band also
+          what the coach trains you toward between races{hints ? " (config/goals.json)" : ""} · the volume band also
           sets the weekly targets of the rolling 12-week window, for any week the coach hasn't planned
         </Hint>
         {goalsError && (
