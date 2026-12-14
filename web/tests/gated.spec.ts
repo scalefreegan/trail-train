@@ -269,3 +269,26 @@ test('no terminal commands are left on the training view', async ({ page }) => {
   await expect(page.getByText('No agent readout for this snapshot yet — hit resync in the top bar.')).toBeVisible()
   await expect(page.locator('body')).not.toContainText(/npm run|claude -p|node scripts/)
 })
+
+for (const owner of [true, false]) {
+  test(`a synced source whose app is gone is not shown as connected (${owner ? 'owner' : 'friend'})`, async ({ page }) => {
+    await mockGate(page, { owner, linked: { strava: true, google: true }, unavailable: ['google'], calls: [] })
+    await page.route('**/google-cal.json*', async (route) => {
+      const body = await (await route.fetch()).json()
+      await route.fulfill({ json: { ...body, fetched_at: new Date().toISOString() } })
+    })
+    await page.goto(`${base}/#/settings/connections`)
+    const calendar = card(page, 'Google Calendar')
+    await expect(calendar).toContainText('last synced')
+    await expect(calendar).toContainText('not available')
+    await expect(calendar).toContainText('it cannot be refreshed until this is set up again')
+    await expect(calendar.getByText('connected', { exact: true })).toHaveCount(0)
+    if (owner) {
+      await expect(calendar.getByRole('link', { name: 'Set up Google Calendar' })).toBeVisible()
+      await expect(calendar).not.toContainText('ask its owner')
+    } else {
+      await expect(calendar).toContainText('ask its owner')
+      await expect(calendar.getByRole('link')).toHaveCount(0)
+    }
+  })
+}

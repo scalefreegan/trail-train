@@ -187,6 +187,11 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
         if (c.status.state === "missing") {
           c.label = "not available";
           c.status = { ...c.status, problem: null };
+        } else if (c.status.state !== "loading") {
+          // a snapshot from before the app's credentials went: not "connected",
+          // since nothing can refresh it until they are back
+          c.label = "not available";
+          c.status = { ...c.status, state: "stale", problem: "What you see is from the last sync; it cannot be refreshed until this is set up again." };
         }
         c.fix = null;
         continue;
