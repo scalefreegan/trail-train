@@ -9,6 +9,7 @@
 // prints or caches.
 
 import fs from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
 /** The port the app has always been pinned to (see `server` in vite.config.ts). */
@@ -167,4 +168,96 @@ export function agentSpawn(opts: {
   const childEnv: NodeJS.ProcessEnv = { ...env }
   delete childEnv.ANTHROPIC_API_KEY
   return { args, cwd: root, env: childEnv, friend: true, droppedTools }
+}
+
+/* ---- a friend's uploads ---- */
+
+/** Total a friend's unused uploads may hold on the owner's disk. */
+export const FRIEND_UPLOADS_MAX_BYTES = 256 * 1024 * 1024
+/** Older than this at a sweep, an upload was abandoned. */
+export const UPLOAD_MAX_AGE_MS = 60 * 60 * 1000
+
+export const friendUploadDir = (root: string): string => path.join(root, '.trail', 'uploads')
+
+const entries = (dir: string): string[] => {
+  try { return fs.readdirSync(dir) } catch { return [] }
+}
+
+/** Bytes held under `dir`. */
+export function uploadsBytes(dir: string): number {
+  let total = 0
+  for (const name of entries(dir)) {
+    const p = path.join(dir, name)
+    let st: fs.Stats
+    try { st = fs.lstatSync(p) } catch { continue }
+    total += st.isDirectory() ? uploadsBytes(p) : st.size
+  }
+  return total
+}
+
+/** Remove whatever in `dir` is older than UPLOAD_MAX_AGE_MS. */
+export function sweepUploads(dir: string, now: number = Date.now()): void {
+  for (const name of entries(dir)) {
+    const p = path.join(dir, name)
+    try {
+      if (now - fs.lstatSync(p).mtimeMs > UPLOAD_MAX_AGE_MS) fs.rmSync(p, { recursive: true, force: true })
+    } catch { /* already gone */ }
+  }
+}
+
+/** Remove the upload holding `file`: the entry of `dir` it is, or is inside.
+    Never `dir` itself, and nothing outside it. */
+export function removeUpload(dir: string, file: string): void {
+  let rel: string
+  try { rel = path.relative(fs.realpathSync(dir), fs.realpathSync(file)) } catch { return }
+  const top = rel.split(path.sep)[0]
+  if (!top || top === '..' || path.isAbsolute(rel)) return
+  fs.rmSync(path.join(dir, top), { recursive: true, force: true })
+}
+
+/* ---- the owner's paths, kept out of a friend's answers ---- */
+
+/** Replaces each directory (where it is a whole path prefix) with its label.
+    Works on latin1-decoded bytes too, so binary passes through unchanged. */
+export function pathScrubber(dirs: readonly (readonly [string, string])[]): (s: string, encoding?: 'latin1') => string {
+  const rules = (enc: 'utf8' | 'latin1') => [...dirs]
+    .filter(([d]) => d.length > 1)
+    .sort((a, b) => b[0].length - a[0].length) // the root before the home around it
+    .map(([d, as]) => {
+      const needle = enc === 'utf8' ? d : Buffer.from(d, 'utf8').toString('latin1')
+      return [new RegExp(`${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'g'), as] as const
+    })
+  const byEncoding = { utf8: rules('utf8'), latin1: rules('latin1') }
+  return (s, encoding) => byEncoding[encoding ?? 'utf8'].reduce((out, [re, as]) => out.replace(re, () => as), s)
+}
+
+const DATA_FILES = new Set(['/nutrition.json', '/course.json', '/crew-base.json'])
+
+/** Run `scrub` over what this response says, if it is one that reports
+    something: /api/, a generated data file, or an error. The status and path
+    are read at write time, when both are final. */
+export function scrubResponse(req: IncomingMessage, res: ServerResponse, scrub: ReturnType<typeof pathScrubber>): void {
+  let route = '/'
+  try { route = new URL(req.url ?? '/', 'http://x').pathname.toLowerCase() } catch { /* scrub errors only */ }
+  const always = route.startsWith('/api/') || DATA_FILES.has(route)
+  const clean = (chunk: unknown): unknown => {
+    if (!always && res.statusCode < 400) return chunk
+    if (typeof chunk === 'string') return scrub(chunk)
+    if (!(chunk instanceof Uint8Array)) return chunk
+    const before = Buffer.from(chunk).toString('latin1')
+    const after = scrub(before, 'latin1')
+    return after === before ? chunk : Buffer.from(after, 'latin1')
+  }
+  const wrap = (name: 'write' | 'end') => {
+    const original = res[name] as (...args: unknown[]) => unknown
+    ;(res as unknown as Record<string, unknown>)[name] = function (chunk: unknown, ...rest: unknown[]) {
+      const out = clean(chunk)
+      if (out !== chunk && !res.headersSent && res.getHeader('content-length') !== undefined) {
+        res.setHeader('content-length', Buffer.byteLength(out as string | Buffer))
+      }
+      return original.call(res, out, ...rest)
+    }
+  }
+  wrap('write')
+  wrap('end')
 }

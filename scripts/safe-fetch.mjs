@@ -90,6 +90,9 @@ function requestOnce(url, { headers, signal }) {
   return new Promise((resolve, reject) => {
     const host = url.hostname.replace(/^\[|\]$/g, "");
     if (net.isIP(host) && !isPublicAddress(host)) return reject(refused(host));
+    // http reports an aborted signal as a bare AbortError; say why, as fetch
+    // does (AbortSignal.timeout's reason is the TimeoutError callers test for).
+    const fail = (e) => reject(signal?.aborted ? signal.reason : e);
     const mod = url.protocol === "https:" ? https : http;
     const req = mod.request(url, {
       method: "GET",
@@ -106,10 +109,10 @@ function requestOnce(url, { headers, signal }) {
         chunks.push(c);
       });
       body.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, buffer: Buffer.concat(chunks) }));
-      body.on("error", reject);
-      res.on("error", reject);
+      body.on("error", fail);
+      res.on("error", fail);
     });
-    req.on("error", reject);
+    req.on("error", fail);
     req.end();
   });
 }
