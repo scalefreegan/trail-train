@@ -9,7 +9,7 @@ import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
-import { agentSpawn, ASK_OWNER, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
+import { agentSpawn, ASK_OWNER, friendWatchIgnored, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
 import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, pathScrubber, removeUpload, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
@@ -3966,8 +3966,11 @@ export default defineConfig({
     // when the list is empty so the default config is byte-identical.
     ...(ALLOWED_HOSTS.size > 0 ? { allowedHosts: [...ALLOWED_HOSTS] } : {}),
     // A friend's backend serves only the app, never the checkout's data
-    // (FRIEND_FS above). Omitted for everyone else: Vite's defaults.
-    ...(FRIEND ? { fs: FRIEND_FS } : {}),
+    // (FRIEND_FS above), and watches only the app's code and config — not
+    // the owner's files, whose changes Vite would otherwise announce to the
+    // friend's page by name (backend-env.ts friendWatchIgnored). Omitted for
+    // everyone else: Vite's defaults.
+    ...(FRIEND ? { fs: FRIEND_FS, watch: { ignored: [friendWatchIgnored(__dirname)] } } : {}),
   },
   preview: { port: PORT, strictPort: true },
 })

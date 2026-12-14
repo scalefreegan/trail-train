@@ -171,6 +171,41 @@ export function agentSpawn(opts: {
   return { args, cwd: root, env: childEnv, friend: true, droppedTools }
 }
 
+/* ---- what a friend's Vite watches ---- */
+
+/** Top-level files of web/ a friend's Vite still watches: the config and
+    what it reads (vite.config.ts, backend-env.ts, tsconfig*.json,
+    package.json, …). Not dotfiles, not .html. */
+const WATCHED_TOP_LEVEL = /^[^.][^/\\]*\.(?:[cm]?[jt]s|json)$/
+
+/**
+ * For `server.watch.ignored` on a friend's backend: which paths under the
+ * checkout's web/ (`webDir`, the Vite root every backend shares) its watcher
+ * skips. It keeps the app's code — src/, index.html, crew.html — and the
+ * config's own files, and skips the rest: public/ holds the OWNER's
+ * snapshots, and Vite announces a changed .html it is not serving to every
+ * open page by name (`full-reload` with its path), so an owner's file there
+ * would be named to every friend. Paths outside web/ (the friend's own
+ * public dir, the config's imports) are not this predicate's: kept. The
+ * owner's backend sets no such thing.
+ */
+export function friendWatchIgnored(webDir: string): (p: string) => boolean {
+  let real = webDir
+  try { real = fs.realpathSync(webDir) } catch { /* not there: the plain path only */ }
+  const roots = [...new Set([webDir, real])]
+  return (p: string): boolean => {
+    for (const root of roots) {
+      if (!p.startsWith(root + path.sep)) continue
+      const [top, ...below] = p.slice(root.length + 1).split(path.sep)
+      if (top === 'src') return false
+      if (below.length) return true
+      if (top === 'index.html' || top === 'crew.html') return false
+      return !WATCHED_TOP_LEVEL.test(top)
+    }
+    return false
+  }
+}
+
 /* ---- a friend's uploads ---- */
 
 /** Total a friend's unused uploads may hold on the owner's disk. */

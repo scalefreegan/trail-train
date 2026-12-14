@@ -443,3 +443,39 @@ test("a symlink in a folder a friend may read is judged by where it really leads
     for (const p of [inCache, inCacheDir, inPublic, ownPublic]) await fs.rm(p, { force: true });
   }
 });
+
+/** The HMR frames a backend sends one connected page, as strings. */
+async function hmrFrames(port) {
+  const client = await raw(port, "GET", "/@vite/client");
+  const token = client.body.match(/const wsToken = "([^"]+)"/)?.[1];
+  assert.ok(token, "the HMR token is in /@vite/client");
+  const frames = [];
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, "vite-hmr");
+  ws.addEventListener("message", (e) => frames.push(String(e.data)));
+  await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", reject); });
+  return { frames, close: () => ws.close() };
+}
+
+// Verifier: with a friend's page open, write <checkout>/web/public/x.html —
+// the friend's HMR socket gets no frame naming it (the owner's still does).
+test("the owner's files changing under web/ are never announced to a friend's page", async () => {
+  const [friendHmr, ownerHmr] = await Promise.all([hmrFrames(friend.port), hmrFrames(owner.port)]);
+  const files = [path.join(checkout, "web", "public", "owner-private-notes.html"), path.join(checkout, "web", "owner-notes.html")];
+  try {
+    for (const f of files) await fs.writeFile(f, `<p>${OWNER}</p>`);
+    // The owner's own backend announces both: the changes did happen.
+    const deadline = Date.now() + 15_000;
+    while (!["owner-private-notes", "owner-notes.html"].every((n) => ownerHmr.frames.some((f) => f.includes(n)))) {
+      assert.ok(Date.now() < deadline, `the owner's backend never announced the change: ${ownerHmr.frames.join(" | ")}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 1000)); // the friend's watcher has had as long
+    assert.ok(friendHmr.frames.some((f) => f.includes('"connected"')), `the friend's socket is live: ${friendHmr.frames.join(" | ")}`);
+    const told = friendHmr.frames.filter((f) => /owner-private-notes|owner-notes|full-reload/.test(f));
+    assert.deepEqual(told, [], "frames to the friend naming the owner's files");
+  } finally {
+    friendHmr.close();
+    ownerHmr.close();
+    for (const f of files) await fs.rm(f, { force: true });
+  }
+});

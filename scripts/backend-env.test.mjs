@@ -11,7 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { DEFAULT_PORT, parseGated, parsePort } from "../web/backend-env.ts";
+import { DEFAULT_PORT, friendWatchIgnored, parseGated, parsePort } from "../web/backend-env.ts";
 
 const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -53,4 +53,18 @@ test("web/vite.config.ts listens on the parsed port and tells the client whether
   assert.match(src, /today: localToday\(\),[\s\S]{0,300}?gated: GATED,/, "GET /api/settings must carry `gated`");
   const page = await fs.readFile(path.join(CHECKOUT, "web", "src", "settings", "SettingsPage.tsx"), "utf8");
   assert.match(page, /type SettingsPayload = \{[\s\S]*?\n {2}gated: boolean;\n\};/, "SettingsPayload must type `gated`");
+});
+
+test("a friend's Vite watches the app's code and config under web/, never the owner's files there", () => {
+  const web = "/co/web";
+  const ignored = friendWatchIgnored(web);
+  for (const p of ["/co/web/src", "/co/web/src/main.tsx", "/co/web/src/race/x.tsx", "/co/web/index.html", "/co/web/crew.html",
+    "/co/web/vite.config.ts", "/co/web/backend-env.ts", "/co/web/tsconfig.app.json", "/co/web/package.json",
+    "/users/ab/root/web/public/strava.json", "/co/scripts/lib.mjs", "/co/web"]) {
+    assert.equal(ignored(p), false, `watched: ${p}`);
+  }
+  for (const p of ["/co/web/public", "/co/web/public/strava.json", "/co/web/public/notes.html", "/co/web/notes.html",
+    "/co/web/tests/x.spec.ts", "/co/web/dist", "/co/web/.env", "/co/web/.env.local", "/co/web/README.md", "/co/web/node_modules"]) {
+    assert.equal(ignored(p), true, `skipped: ${p}`);
+  }
 });
