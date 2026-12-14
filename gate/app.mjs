@@ -20,7 +20,7 @@ import { accessFor, normEmail, originForHost } from './config.mjs'
 import { PROVIDERS, createConnector } from './connect.mjs'
 import { SignInError, createNonces } from './google.mjs'
 import {
-  NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
+  NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, originFormTarget, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
 } from './http-util.mjs'
 import { LOGIN_CSP, PAGE_CSP, STARTING_CSP, alreadyLinkedPage, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
@@ -474,6 +474,8 @@ export function createGate({
   // ---------- everything else: the person's app ----------
 
   async function handleRequest(req, res) {
+    // Before anything routes on, or forwards, the target (http-util.mjs).
+    if (!originFormTarget(req.url)) return sendText(res, 400, 'Bad request target.')
     const cfg = config.get()
     const origin = originForHost(cfg, req.headers.host)
     if (!origin) return sendText(res, 403, 'Trail Train does not answer on this address.')
@@ -520,6 +522,7 @@ export function createGate({
 
   async function handleUpgrade(req, socket, head) {
     socket.on('error', () => {})
+    if (!originFormTarget(req.url)) return refuseUpgrade(socket, 400, 'Bad Request')
     const cfg = config.get()
     const origin = originForHost(cfg, req.headers.host)
     if (!origin) return refuseUpgrade(socket, 403, 'Forbidden')

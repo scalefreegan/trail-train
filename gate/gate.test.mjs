@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { test } from 'node:test'
 
@@ -539,4 +540,36 @@ test('a key set from another run cannot sign anybody in', async (t) => {
   const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}` }, body: { credential: await impostor.token({ nonce }) } })
   assert.equal(r.status, 401)
   assert.equal(r.json.code, 'bad_token')
+})
+
+/** One raw HTTP/1.1 exchange, so a test can send a request target no client
+ *  library would (absolute-form, `*`, a backslash). Resolves with the status
+ *  line. */
+function rawRequest(port, text) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, '127.0.0.1', () => s.write(text))
+    let out = ''
+    const done = () => resolve(out.split('\r\n')[0])
+    s.on('data', (d) => { out += d })
+    s.on('close', done)
+    s.on('error', done)
+    setTimeout(() => s.destroy(), 2000)
+  })
+}
+
+test('a request target that is not a path on this host is refused 400 before anything routes or proxies it', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const before = g.backend.seen.length
+  const head = (target, extra = '') =>
+    `GET ${target} HTTP/1.1\r\nHost: ${g.hostHeader}\r\nCookie: tt_session=${session}\r\n${extra}Connection: close\r\n\r\n`
+  for (const target of ['http://evil.example/@fs/etc/passwd', `http://${g.hostHeader}/__gate/me`, '//evil.example/@fs/etc/passwd', '/\\evil.example/@fs/etc/passwd', '*']) {
+    assert.match(await rawRequest(g.port, head(target)), /^HTTP\/1\.1 400 /, target)
+    const ws = `Origin: ${g.local}\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n`
+    assert.match(await rawRequest(g.port, head(target, ws).replace('Connection: close', 'Connection: Upgrade')), /^HTTP\/1\.1 400 /, `upgrade to ${target}`)
+  }
+  assert.equal(g.backend.seen.length, before, 'none of them reached the backend')
+  // An ordinary path still goes through.
+  assert.match(await rawRequest(g.port, head('/@vite/client?x=1')), /^HTTP\/1\.1 200 /)
+  assert.equal(g.backend.seen.at(-1).url, '/@vite/client?x=1')
 })
