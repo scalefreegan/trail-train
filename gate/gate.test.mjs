@@ -424,6 +424,37 @@ test('while a backend boots: page loads get a self-refreshing "starting" page, f
   assert.equal((await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${session}` } })).status, 200)
 })
 
+test('the owner\'s "starting" page says why once it has waited ten seconds, and where the log is; nobody else\'s does', async (t) => {
+  const g = await startGate(t, { ready: false })
+  const { session } = await g.signIn()
+  const owner = g.supervisor.get('owner')
+  Object.assign(owner, {
+    lastError: 'cannot start: 127.0.0.1:38110 is already taken by pid 4242, which no gate here started — stop it (kill 4242) and this one starts by itself',
+    logFile: '/Users/owner/.trail-train/logs/owner.log',
+    notReadySince: Date.now() - 3000,
+  })
+  const load = (cookie) => g.call({ path: '/', headers: { ...NAV, cookie: `tt_session=${cookie}` } })
+  let page = await load(session)
+  assert.equal(page.status, 503)
+  assert.doesNotMatch(page.text, /already taken|owner\.log/, 'not in the first few seconds')
+  owner.notReadySince = Date.now() - 11_000
+  page = await load(session)
+  assert.match(page.text, /taking longer than usual/)
+  assert.match(page.text, /already taken by pid 4242, which no gate here started — stop it \(kill 4242\)/)
+  assert.match(page.text, /\/Users\/owner\/\.trail-train\/logs\/owner\.log/)
+  assert.match(page.text, /http-equiv="refresh"/, 'and it keeps trying')
+  owner.lastError = null
+  assert.match((await load(session)).text, /still booting/, 'no error yet: says so, with the log')
+
+  const { session: friend } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  await load(friend)
+  const { id } = JSON.parse(fs.readFileSync(path.join(g.home, 'users.json'), 'utf8'))['friend-sub']
+  Object.assign(g.supervisor.get(id), { lastError: 'exited (code 1) <secret>', logFile: `/Users/owner/.trail-train/logs/${id}.log`, notReadySince: Date.now() - 60_000 })
+  page = await load(friend)
+  assert.match(page.text, /taking longer than usual/)
+  assert.doesNotMatch(page.text, /exited|secret|\.log/, 'the reason names the owner\'s machine: only the owner sees it')
+})
+
 test('a backend that cannot be reached answers "starting", not a raw socket error', async (t) => {
   const g = await startGate(t)
   const { session } = await g.signIn()

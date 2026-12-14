@@ -99,3 +99,8 @@ code {
   color: var(--mist);
   overflow-wrap: anywhere;
 }
+
+/* The owner's "starting" page, once it has waited a while: why, and the log. */
+.problem { margin-top: 16px; padding: 12px 14px; border-left: 2px solid var(--lamp); background: var(--lamp-glow); }
+.problem p { margin: 0 0 6px; color: var(--mist); }
+.problem p:last-child { margin-bottom: 0; }

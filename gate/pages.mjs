@@ -100,8 +100,21 @@ export function notInvitedPage() {
   })
 }
 
-/** Shown while the person's own app process boots; refreshes itself. */
-export function startingPage({ slow = false } = {}) {
+/**
+ * Shown while the person's own app process boots; refreshes itself.
+ * `problem` (the owner's page only, after a while) is the supervisor's last
+ * error and the backend's log file.
+ * @param {{slow?: boolean, problem?: {error: string|null, log: string|null} | null}} [o]
+ */
+export function startingPage({ slow = false, problem = null } = {}) {
+  const why = problem
+    ? `<div class="problem" role="status">
+<p>${problem.error
+      ? `It is not up yet because: <code>${esc(problem.error)}</code>`
+      : 'Nothing has gone wrong yet — it is still booting.'}</p>
+${problem.log ? `<p>Its log: <code>${esc(problem.log)}</code></p>\n` : ''}</div>
+`
+    : ''
   return shell({
     title: 'Starting · Trail Train',
     head: '<meta http-equiv="refresh" content="2">\n',
@@ -109,7 +122,7 @@ export function startingPage({ slow = false } = {}) {
 <p class="lede">${slow
       ? 'This is taking longer than usual. The page keeps trying on its own.'
       : 'Your Trail Train is waking up. This page reloads by itself in a moment.'}</p>
-<p class="pulse" aria-hidden="true"><span></span><span></span><span></span></p>`,
+${why}<p class="pulse" aria-hidden="true"><span></span><span></span><span></span></p>`,
   })
 }
 

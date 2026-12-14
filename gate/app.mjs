@@ -34,6 +34,8 @@ const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 /** The owner's backend is one process however many sessions the owner has. */
 export const OWNER_KEY = 'owner'
+/** How long a backend may be "starting" before the owner's page says why. */
+const SAY_WHY_AFTER_MS = 10_000
 
 const STATIC = {
   '/__gate/login.js': { file: path.join(GATE_DIR, 'public', 'login.js'), type: 'text/javascript; charset=utf-8' },
@@ -267,9 +269,19 @@ export function createGate({
     sendJson(res, 401, { code: 'signed_out', error: 'Sign in to Trail Train.' }, extraHeaders)
   }
 
-  function notStarted(req, res, b) {
+  /**
+   * "Starting your app…". Once a backend has been trying for a while, the
+   * owner's page also says why it is not up and where its log is — they are
+   * the one who can do something about it, at their Mac. Anybody else is
+   * only told it is taking longer: the reason names pids and paths of the
+   * owner's machine.
+   */
+  function notStarted(req, res, b, who) {
     if (isNavigation(req)) {
-      return sendHtml(res, 503, startingPage({ slow: (b?.failures ?? 0) > 1 }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
+      const waited = b?.notReadySince != null ? Date.now() - b.notReadySince : 0
+      const slow = (b?.failures ?? 0) > 1 || waited >= SAY_WHY_AFTER_MS
+      const problem = who?.access.owner && waited >= SAY_WHY_AFTER_MS ? { error: b.lastError ?? null, log: b.logFile ?? null } : null
+      return sendHtml(res, 503, startingPage({ slow, problem }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
     }
     sendJson(res, 503, { code: 'starting', error: 'Your Trail Train is starting. Try again in a moment.' }, { 'retry-after': '2' })
   }
@@ -465,21 +477,21 @@ export function createGate({
     if (!b) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     if (b.state !== 'ready') {
       const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
-      if (!ok) return notStarted(req, res, b)
+      if (!ok) return notStarted(req, res, b, who)
     }
     // Waiting may have spanned a gate.json edit: check again, then remember
     // the connection in the same tick, so a later edit is sure to see it.
     const conn = connectionFor(who, b.key)
     if (!conn) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     const live = supervisor.get(b.key)
-    if (live?.state !== 'ready') return notStarted(req, res, live ?? b)
+    if (live?.state !== 'ready') return notStarted(req, res, live ?? b, who)
     track({ ...conn, close: () => res.destroy() }, res)
     proxyHttp(req, res, { port: live.port, token: live.token }, {
       proto: secure ? 'https' : 'http',
       // The sliding expiry moved: hand the browser a cookie with a fresh
       // Max-Age so the two run out together.
       extraSetCookie: who.slid ? [sessionCookie(who.token, secure)] : undefined,
-      onUnreachable: () => notStarted(req, res, b),
+      onUnreachable: () => notStarted(req, res, b, who),
     })
   }
 
