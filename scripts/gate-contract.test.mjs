@@ -69,11 +69,14 @@ test("every reason code the gate has gets its own sentence", needsGate, () => {
   for (const s of said) assert.doesNotMatch(s, /something went wrong|_/);
 });
 
-test("a failed RE-connect says the link from before still works, instead of 'not connected'", () => {
+test("a failed RE-connect says the link from before is still there, instead of 'not connected', and that it works only when known", () => {
   const denied = { ok: false, service: "strava", reason: "denied" };
-  assert.equal(connectMessage(denied, true), "Strava was not reconnected: access was declined. Your existing link still works.");
+  assert.equal(connectMessage(denied, "working"), "Strava was not reconnected: access was declined. Your existing link still works.");
+  // a lapsed grant is on file all the same: nothing says it works
+  assert.equal(connectMessage(denied, "on file"), "Strava was not reconnected: access was declined. The link from before is still on file.");
   assert.equal(connectMessage(denied), "Strava was not connected: access was declined.", "no link before: as it was");
-  assert.equal(connectMessage({ ok: true, service: "strava" }, true), "Strava is connected. Resync from the top bar to pull your data.");
+  assert.equal(connectMessage(denied, "none"), "Strava was not connected: access was declined.");
+  assert.equal(connectMessage({ ok: true, service: "strava" }, "working"), "Strava is connected. Resync from the top bar to pull your data.");
 });
 
 test("an unknown service is no result, and an unknown reason is not echoed", () => {

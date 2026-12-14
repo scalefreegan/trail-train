@@ -39,6 +39,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const [currentStep, setCurrentStep] = useState<RefreshStep | null>(null);
   const [lastLog, setLastLog] = useState("");
   const [allowanceNote, setAllowanceNote] = useState<string | null>(null);
+  const [refusedNote, setRefusedNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (syncing) return;
@@ -47,6 +48,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     setCurrentStep(null);
     setLastLog("");
     setAllowanceNote(null);
+    setRefusedNote(null);
 
     try {
       const res = await fetch("/api/refresh", {
@@ -55,6 +57,17 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
         // the coach step generates its readout in the dashboard's units
         body: JSON.stringify({ units: system }),
       });
+      // refused before anything ran (a friend's storage full, a sync already
+      // running): the server's own sentence, not a silent "pending" forever
+      if (!res.ok) {
+        const body: unknown = await res.json().catch(() => null);
+        const said = (body as { error?: unknown } | null)?.error;
+        const why = typeof said === "string" && said ? said : `the server answered ${res.status}`;
+        setRefusedNote(why);
+        setLastLog(`resync refused: ${why}`);
+        setStatus({});
+        return;
+      }
       if (!res.body) throw new Error("no body");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -121,8 +134,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const reload = useCallback(() => setKey((k) => k + 1), []);
 
   const value = useMemo<RefreshCtx>(() => ({
-    key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refresh, reload,
-  }), [key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refresh, reload]);
+    key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refusedNote, refresh, reload,
+  }), [key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refusedNote, refresh, reload]);
 
   return <RefreshContext.Provider value={value}>{children}</RefreshContext.Provider>;
 }

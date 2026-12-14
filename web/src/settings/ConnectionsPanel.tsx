@@ -5,7 +5,7 @@ import { CoachSetupSteps, GoogleCommands, OuraCommands, StravaCommands } from ".
 import { ConnectService } from "../account/ConnectButton";
 import { codeChip } from "../setup/styles";
 import {
-  connectMessage, parseConnectResult, SERVICES, withoutConnectResult, type ConnectResult, type Service,
+  connectMessage, parseConnectResult, SERVICES, withoutConnectResult, type ConnectResult, type LinkBefore, type Service,
 } from "../account/gateContract";
 import { useConnections, useGated, useTerminalHints } from "../account/useGate";
 import { connectionStatus, type ConnectionState, type ConnectionStatus } from "./connectionStatus";
@@ -227,16 +227,17 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
             holds makes it a reconnect that did not take, not a lost one */}
         {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} gated={gated} hints={hints}
             result={gated && result?.service === c.key && (result.ok || connections.data || connections.failed) ? result : null}
-            stillLinked={isService(c.key) && connections.data?.[c.key]?.connected === true} />)}
+            before={!isService(c.key) || connections.data?.[c.key]?.connected !== true ? "none"
+              : c.status.state === "ok" ? "working" : "on file"} />)}
       </div>
     </div>
   );
 }
 
-function ConnectionCard({ card, focused, gated, hints, result, stillLinked }: {
+function ConnectionCard({ card, focused, gated, hints, result, before }: {
   card: Card; focused: boolean; gated: boolean; hints: boolean; result: ConnectResult | null;
-  /** the gate still has a link for this service */
-  stillLinked: boolean;
+  /** the link the gate still has for this service, if any, and whether it is known to work */
+  before: LinkBefore;
 }) {
   const { key, title, role, status, holds, fix, steps } = card;
   const { state, syncedAt, problem } = status;
@@ -273,7 +274,7 @@ function ConnectionCard({ card, focused, gated, hints, result, stillLinked }: {
       <p className="settings-hint" style={{ marginTop: 6 }}>{role}</p>
       {result && (
         <p role="alert" style={{ marginTop: 10, fontSize: 13, lineHeight: 1.55, color: result.ok ? "var(--pine)" : "var(--ember)" }}>
-          {connectMessage(result, stillLinked)}
+          {connectMessage(result, before)}
         </p>
       )}
       {state !== "loading" && state !== "missing" && (

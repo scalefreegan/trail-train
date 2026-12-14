@@ -71,16 +71,22 @@ const WHY: Record<string, (name: string) => string> = {
   save_failed: () => "the sign-in worked but could not be saved. Try again, and tell the owner if it repeats.",
 };
 
-/** The sentence the service's card shows for a finished connect.
-    `stillLinked`: the gate still has a link for the service, so a failure was
-    a reconnect that did not take, and the link from before still works. */
-export function connectMessage(r: ConnectResult, stillLinked = false): string {
+/** What is known of the link a failed reconnect leaves behind: none; one the
+    gate still has on file; or one the card shows syncing fine (so it is known
+    to work, not only to be there). */
+export type LinkBefore = "none" | "on file" | "working";
+
+/** The sentence the service's card shows for a finished connect. A failure
+    with a link from before was a reconnect that did not take: the link is
+    said to still work only when that is known, since a lapsed grant is on
+    file all the same. */
+export function connectMessage(r: ConnectResult, before: LinkBefore = "none"): string {
   const name = SERVICE_NAME[r.service];
   if (r.ok) return `${name} is connected. Resync from the top bar to pull your data.`;
   const why = r.reason && Object.hasOwn(WHY, r.reason) ? WHY[r.reason](name) : "something went wrong. Try again.";
-  return stillLinked
-    ? `${name} was not reconnected: ${why} Your existing link still works.`
-    : `${name} was not connected: ${why}`;
+  if (before === "working") return `${name} was not reconnected: ${why} Your existing link still works.`;
+  if (before === "on file") return `${name} was not reconnected: ${why} The link from before is still on file.`;
+  return `${name} was not connected: ${why}`;
 }
 
 /** "owner", or what a day allows. */

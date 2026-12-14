@@ -219,14 +219,16 @@ const entries = (dir: string): string[] => {
   try { return fs.readdirSync(dir) } catch { return [] }
 }
 
-/** Bytes held under `dir`. */
-export function uploadsBytes(dir: string): number {
+/** Bytes held under `dir`, not counting the directory `skip`. Symlinks are
+    counted as links and never followed. */
+export function uploadsBytes(dir: string, skip?: string): number {
   let total = 0
   for (const name of entries(dir)) {
     const p = path.join(dir, name)
+    if (p === skip) continue
     let st: fs.Stats
     try { st = fs.lstatSync(p) } catch { continue }
-    total += st.isDirectory() ? uploadsBytes(p) : st.size
+    total += st.isDirectory() ? uploadsBytes(p, skip) : st.size
   }
   return total
 }
@@ -249,6 +251,46 @@ export function removeUpload(dir: string, file: string): void {
   const top = rel.split(path.sep)[0]
   if (!top || top === '..' || path.isAbsolute(rel)) return
   fs.rmSync(path.join(dir, top), { recursive: true, force: true })
+}
+
+/* ---- a friend's storage ---- */
+
+/** What a friend's root may hold when TRAIL_ROOT_QUOTA_MB says nothing: room
+    for years of snapshots and race folders (a few MB each, a GPX up to 64)
+    and a bound on what one person can take of the owner's disk. */
+export const DEFAULT_ROOT_QUOTA_MB = 1024
+
+/** TRAIL_ROOT_QUOTA_MB: a whole number of MB, 1 or more. Blank is the
+    default; anything else is the default too, with a warning — a typo must
+    not read as "no limit". */
+export function parseRootQuota(raw: string | undefined): { mb: number; warning: string | null } {
+  const spec = (raw ?? '').trim()
+  if (!spec) return { mb: DEFAULT_ROOT_QUOTA_MB, warning: null }
+  const n = /^\d+$/.test(spec) ? Number(spec) : NaN
+  if (Number.isSafeInteger(n) && n >= 1) return { mb: n, warning: null }
+  return {
+    mb: DEFAULT_ROOT_QUOTA_MB,
+    warning: `[dev-api] ignoring TRAIL_ROOT_QUOTA_MB="${spec}" — it must be a whole number of MB, 1 or more; using ${DEFAULT_ROOT_QUOTA_MB}`,
+  }
+}
+
+const readableSize = (mb: number) => (mb < 1024 ? `${Math.floor(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`)
+
+/**
+ * Why a friend may not add `incoming` more bytes to their root, or null when
+ * they may. Asked before anything that adds files; the owner (and the ungated
+ * app) is never limited. The backend's own dependency cache
+ * (TRAIL_VITE_CACHE_DIR) is not theirs and is not counted. There is no way to
+ * delete a race from the app, so the sentence points at the owner.
+ */
+export function rootQuotaRefusal(root: string, incoming = 0, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!isFriendBackend(env)) return null
+  const quota = parseRootQuota(env.TRAIL_ROOT_QUOTA_MB).mb
+  const cache = parseCacheDir(env.TRAIL_VITE_CACHE_DIR).dir
+  const used = uploadsBytes(path.resolve(root), cache)
+  if (used + Math.max(incoming, 1) <= quota * 1024 * 1024) return null
+  const state = used >= quota * 1024 * 1024 ? 'is full' : 'does not have room for this'
+  return `Your Trail Train storage ${state} (${readableSize(used / (1024 * 1024))} of ${readableSize(quota)} used) — ${ASK_OWNER} for more room.`
 }
 
 /* ---- the owner's paths, kept out of a friend's answers ---- */
@@ -282,29 +324,66 @@ export function ownerPathLabels(root: string, checkout: string, env: NodeJS.Proc
 
 const DATA_FILES = new Set(['/nutrition.json', '/course.json', '/crew-base.json'])
 
+/** A content type whose bytes are words. No type at all counts too: that is
+    what a bare `res.end('…error…')` sends. */
+const TEXT_TYPE = /^\s*(?:text\/|application\/(?:json|javascript|ecmascript|x-javascript|x-ndjson|xml)\b|[\w.-]+\/[\w.-]+\+(?:json|xml)\b)/i
+
 /** Run `scrub` over what this response says, if it is one that reports
-    something: /api/, a generated data file, or an error. The status and path
-    are read at write time, when both are final. */
+    something — /api/, a generated data file, or an error — and says it in
+    text. Anything else (a hero image) passes byte for byte. Status, path and
+    headers are read at write time, when they are final.
+
+    Scrubbing changes lengths, and only a one-shot `end(body)` knows the new
+    total: it gets a new Content-Length, while a body written in pieces loses
+    the header and goes out chunked. A path split across two pieces is not
+    found; the app writes each message whole. */
 export function scrubResponse(req: IncomingMessage, res: ServerResponse, scrub: ReturnType<typeof pathScrubber>): void {
   let route = '/'
   try { route = new URL(req.url ?? '/', 'http://x').pathname.toLowerCase() } catch { /* scrub errors only */ }
   const always = route.startsWith('/api/') || DATA_FILES.has(route)
+  // headers handed straight to writeHead() are not always readable back
+  let sentType: string | undefined
+  const reports = (status: number, type: unknown) =>
+    (always || status >= 400) && (!type || TEXT_TYPE.test(String(type)))
   const clean = (chunk: unknown): unknown => {
-    if (!always && res.statusCode < 400) return chunk
     if (typeof chunk === 'string') return scrub(chunk)
     if (!(chunk instanceof Uint8Array)) return chunk
     const before = Buffer.from(chunk).toString('latin1')
     const after = scrub(before, 'latin1')
     return after === before ? chunk : Buffer.from(after, 'latin1')
   }
+  // true while write()/end() run: the writeHead() they call themselves must
+  // keep the length end() just set
+  let writing = false
+  const methods = res as unknown as Record<string, (...args: unknown[]) => unknown>
+  const writeHead = methods.writeHead
+  methods.writeHead = function (status: unknown, ...rest: unknown[]) {
+    const headers = rest.find((a) => typeof a === 'object' && a !== null) as Record<string, unknown> | undefined
+    const named = (name: string) => Object.keys(headers ?? {}).find((k) => k.toLowerCase() === name)
+    const typeKey = named('content-type')
+    if (headers && typeKey) sentType = String(headers[typeKey])
+    // a writeHead() of the handler's own: the body follows in pieces
+    if (!writing && reports(Number(status), sentType ?? res.getHeader('content-type'))) {
+      res.removeHeader('content-length')
+      const lengthKey = named('content-length')
+      if (headers && lengthKey) delete headers[lengthKey]
+    }
+    return writeHead.call(res, status, ...rest)
+  }
   const wrap = (name: 'write' | 'end') => {
-    const original = res[name] as (...args: unknown[]) => unknown
-    ;(res as unknown as Record<string, unknown>)[name] = function (chunk: unknown, ...rest: unknown[]) {
-      const out = clean(chunk)
-      if (out !== chunk && !res.headersSent && res.getHeader('content-length') !== undefined) {
-        res.setHeader('content-length', Buffer.byteLength(out as string | Buffer))
+    const original = methods[name]
+    methods[name] = function (chunk: unknown, ...rest: unknown[]) {
+      let out = chunk
+      if (reports(res.statusCode, sentType ?? res.getHeader('content-type'))) {
+        out = clean(chunk)
+        if (!res.headersSent && res.getHeader('content-length') !== undefined) {
+          if (name === 'write') res.removeHeader('content-length')
+          else if (out !== chunk) res.setHeader('content-length', Buffer.byteLength(out as string | Buffer))
+        }
       }
-      return original.call(res, out, ...rest)
+      const outer = writing
+      writing = true
+      try { return original.call(res, out, ...rest) } finally { writing = outer }
     }
   }
   wrap('write')

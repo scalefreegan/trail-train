@@ -875,6 +875,18 @@ What turning it on does (the design is in
   `claude` start, retries included. Past that the app says "Today's AI
   allowance is used up — it resets at midnight." Your own runs are
   uncapped.
+- **A storage limit.** Each invited person's folder may hold 1 GB, so
+  nobody's uploads, races and syncs can fill your disk. Past it, uploads,
+  new races, race builds and resyncs are refused with a message to ask you
+  for more room; edits to what is already there keep working. Set
+  `TRAIL_ROOT_QUOTA_MB` in the gate's environment to change it for everyone.
+  Your own folder has no limit.
+- **Sign-out keeps the browser's copy.** What the app keeps in the browser
+  (coach chat, drafts, race-day position, offline race copies) stays after
+  signing out, so the same person comes back to it, offline on race day
+  included. It is wiped when a *different* Trail Train person signs in on
+  that browser. On a shared or borrowed computer, clear the site's data in
+  the browser after signing out.
 
 ### Setting it up
 
@@ -911,6 +923,15 @@ prints a template. Fill it in like this (mode 600 is plenty):
 - `origins`: every exact URL the app is opened at. Keep
   `http://localhost:38100`, which Trail Train.app opens and health-checks.
   The gate refuses any host not listed here.
+- `connectOrigin` (optional): the origin Strava, Oura and Google send
+  people back to after **Connect**, so it is the one redirect address you
+  register with them (steps 3–5). It must be one of `origins`. Left out, it
+  is the first `https` one, your tailnet URL (Strava, which always accepts
+  localhost, stays on localhost if you press Connect there). Pressing
+  Connect anywhere else, say on the Mac itself at `localhost`, goes through
+  `connectOrigin` and then back to where you started, so **that browser
+  must be able to open the tailnet URL**: the Mac has to be on your tailnet
+  with `tailscale serve` running (step 6).
 - `users`: the invited people. `dailyAgentRuns` overrides the default for
   one person, and `0` turns their AI runs off.
 - `port` / `ownerPort`: leave these at the defaults shown (and you can
@@ -993,9 +1014,11 @@ logs to `~/.trail-train/logs/<id>.log`, yours to `owner.log`.
 2. Share the Mac with them on Tailscale (step 6). While the consent screen
    is in Testing, also add them as a Google test user (step 3).
 3. Send them `https://<mac>.<tailnet>.ts.net`. Their first sign-in creates
-   their account and folder, and the app's setup wizard takes it from
-   there. Settings → Connections has the Strava, Oura and Calendar
-   **Connect** buttons.
+   their account and an empty folder, and opens on Today. There is no
+   setup wizard: Today points them at **Settings → Connections → Strava**,
+   which is step one (**Connect Strava**, then **resync** from the top
+   bar, and the coach writes its first readout). Oura and Google Calendar
+   are optional, with **Connect** buttons on the same page.
 
 An account belongs to a Google identity, not to an address. If they later
 change the address on that Google account, update `gate.json` to match.

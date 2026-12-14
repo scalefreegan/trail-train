@@ -1326,7 +1326,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   /** the settings page is on screen: no view tab is selected, the chip is */
   onSettings: boolean;
 }) {
-  const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote } = useRefresh();
+  const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote, refusedNote } = useRefresh();
   const { fetchedAt, currentWeek, loading: stravaLoading } = useStrava();
   const { race, viewing, totalWeeks, mode } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
@@ -1501,6 +1501,14 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
               ? (currentStep ? `${currentStep}… ${lastLog || ""}` : "starting…")
               : syncLabel}
           </span>
+          {!syncing && refusedNote && (
+            <span
+              className="eyebrow" role="status" title={refusedNote}
+              style={{ color: "var(--ember)", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              · resync refused: {refusedNote}
+            </span>
+          )}
           {!syncing && failedSteps.length > 0 && (
             <span
               className="eyebrow"

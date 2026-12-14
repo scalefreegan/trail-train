@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
 import { agentSpawn, ASK_OWNER, friendWatchIgnored, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
-import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, pathScrubber, removeUpload, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
+import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, parseRootQuota, pathScrubber, removeUpload, rootQuotaRefusal, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -392,6 +392,25 @@ function discardUploads(projectRoot: string, paths: readonly string[]): void {
 /** What a friend is told about a path that is not (or no longer) an upload. */
 const USED_UPLOAD = FRIEND ? ' — an upload is deleted once it has been used; add the file again' : ''
 
+/* A friend's root has a size limit (TRAIL_ROOT_QUOTA_MB, backend-env.ts
+   rootQuotaRefusal). Every route that adds files asks here first, and has
+   answered 507 when this says true. `incoming` is what the request is known
+   to be about to write. Rewrites of what is already there (settings, a race
+   edit, archiving, accepting a refresh) are not asked: they must keep
+   working when the root is full. */
+if (FRIEND) {
+  const { warning } = parseRootQuota(process.env.TRAIL_ROOT_QUOTA_MB)
+  if (warning) console.warn(warning)
+}
+function overQuota(res: ServerResponse, incoming = 0): boolean {
+  const error = rootQuotaRefusal(PROJECT_ROOT, incoming)
+  if (!error) return false
+  res.statusCode = 507
+  res.setHeader('Content-Type', 'application/json')
+  res.end(JSON.stringify({ error }))
+  return true
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
 // Race-day mode (`#/race-day`) is read on a phone, which means the dev
@@ -636,6 +655,8 @@ function refreshApi(): Plugin {
           return
         }
         if (crossSiteBlocked(req, res)) return
+        // every sync step writes into the root
+        if (overQuota(res)) return
         // Optional JSON body: { units: "imperial" | "metric" } — forwarded to
         // the coach step so the readout speaks the dashboard's unit system.
         const bodyChunks: Buffer[] = []
@@ -2093,6 +2114,9 @@ function raceCreateApi(): Plugin {
   /* Same rule as the intake's uploads: a path the server will read has to be
      under a directory the upload endpoint writes to, or inside the repo. */
   const insideSafeRoot = uploadReadable(projectRoot)
+  /* GPX bytes of creates still copying: several at once can name one upload,
+     and none of their copies is on disk yet when the next one asks. */
+  let copying = 0
   type QuickCreate = (opts: Record<string, unknown>) => Promise<{
     slug: string
     dir: string
@@ -2164,6 +2188,12 @@ function raceCreateApi(): Plugin {
           }
         }
 
+        // refused before the upload is used, so it is kept for another try
+        let gpxBytes = 0
+        try { if (gpxPath) gpxBytes = fs.statSync(gpxPath).size } catch { /* quickCreateRace says it is not there */ }
+        if (overQuota(res, copying + gpxBytes)) return
+        copying += gpxBytes
+
         let created: Awaited<ReturnType<QuickCreate>>
         try {
           const { quickCreateRace } = await import(path.join(projectRoot, 'scripts/race-intake.mjs')) as {
@@ -2187,6 +2217,7 @@ function raceCreateApi(): Plugin {
           json(res, status, { error: (e as Error).message })
           return
         } finally {
+          copying -= gpxBytes
           // the race folder has its own course.gpx; the build reads that one
           if (gpxPath) discardUploads(projectRoot, [gpxPath])
         }
@@ -2991,6 +3022,7 @@ function raceBuildApi(): Plugin {
         // finding 3): a build/plan/refresh for the same slug — whichever
         // one — while one is already running is refused rather than started,
         // since any of them can write this same race.json.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'build')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'build')} for "${slug}" is already running` })
           return
@@ -3116,6 +3148,7 @@ function racePlanApi(): Plugin {
         // finding 3): shared with build/refresh — it spawns a paid
         // `claude -p` turn AND writes race.json, so it must not overlap
         // with either of them for the same slug, not just with itself.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'plan')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'plan')} for "${slug}" is already running` })
           return
@@ -3303,6 +3336,7 @@ function raceRefreshApi(): Plugin {
         // finding 3): shared with build/plan — a refresh spawns two paid
         // `claude -p` turns and its accept step writes race.json, so it must
         // not overlap with a build or plan on the same slug either.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'refresh')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'refresh')} for "${slug}" is already running` })
           return
@@ -3474,6 +3508,7 @@ function raceIntakeApi(): Plugin {
               return
             }
           }
+          if (overQuota(res, body.byteLength)) return
           const dir = fs.mkdtempSync(path.join(uploadDir(projectRoot), 'trail-train-intake-upload-'))
           const dest = path.join(dir, name)
           fs.writeFileSync(dest, body)
@@ -3538,6 +3573,7 @@ function raceIntakeApi(): Plugin {
         // a URL guess) AND additionally takes the shared per-slug lock, so
         // this run is also mutually exclusive with a concurrent build/plan/
         // refresh on that folder, not just with another intake of it.
+        if (overQuota(res)) return
         const intakeTargetKey = `intake:${slugHint ?? normalizeUrlForLock(siteUrl)}`
         if (inFlightSlugs.has(intakeTargetKey)) {
           json(res, 409, { error: `an intake for "${slugHint ?? siteUrl}" is already running` })
@@ -3796,6 +3832,7 @@ function crewExportApi(): Plugin {
         try { knobs = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }
         catch { json(res, 400, { error: 'bad json' }); return }
 
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'crew-export')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'crew-export')} for "${slug}" is already running` })
           return

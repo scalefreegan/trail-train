@@ -6,11 +6,16 @@ import App from './App.tsx'
 import { renderForPerson } from './account/person'
 import { injectedGated } from './account/useGate'
 
-const render = () => createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+const render = () => {
+  const root = createRoot(document.getElementById('root')!)
+  root.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+  // person.ts takes the app down when someone else signs in on this browser
+  return () => root.unmount()
+}
 
 // behind the gate, first make sure the browser holds nobody else's data
 if (injectedGated()) renderForPerson(render)

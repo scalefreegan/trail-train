@@ -30,6 +30,9 @@ export type RefreshCtx = {
   /** set when the last resync's coach step was refused by the daily AI
       allowance (only a gated backend has one) */
   allowanceNote: string | null;
+  /** what the server said when it refused the last resync outright (a
+      friend's storage full, a sync already running); null otherwise */
+  refusedNote: string | null;
   refresh: () => void;
   /**
    * The same pulse `refresh` ends on — bump the key so every snapshot hook
@@ -43,7 +46,7 @@ export type RefreshCtx = {
 };
 export const RefreshContext = createContext<RefreshCtx>({
   key: 0, syncing: false, lastSync: null,
-  status: {}, currentStep: null, lastLog: "", allowanceNote: null,
+  status: {}, currentStep: null, lastLog: "", allowanceNote: null, refusedNote: null,
   refresh: () => {}, reload: () => {},
 });
 export const useRefresh = () => useContext(RefreshContext);

@@ -57,6 +57,7 @@ existing guarantee and costs a few hundred MB of RAM per active person.
 | `TRAIL_AGENT_DAILY_CAP` | new: max `claude` spawns per local calendar day for this root. Unset or empty = unlimited |
 | `TRAIL_GATED` | new: `1` when running behind the gate (UI shows "Connect" buttons and the account menu instead of CLI instructions) |
 | `TRAIL_ALLOWED_ORIGINS` | existing: the gate passes its proxied origin so the backend's `crossSiteBlocked` accepts it |
+| `TRAIL_ROOT_QUOTA_MB` | new: what a friend's root may hold, in MB (default 1024); routes that add files answer 507 past it. Ignored for the owner |
 
 ### Daily cap on paid runs
 
@@ -157,8 +158,9 @@ logs/<id>.log      backend stdout/stderr
 Same recipe as `web/tests/launch.mjs`, minus the fixtures: real
 `config/` (with the committed `*.example.json` files), empty `races/`,
 `web/public/` with `favicon.svg` and `icons.svg`, and symlinks
-`scripts -> <checkout>/scripts`, `web/src -> <checkout>/web/src`. The app's
-setup wizard takes it from there.
+`scripts -> <checkout>/scripts`, `web/src -> <checkout>/web/src`. There is
+no setup wizard: the person lands on Today, which points them at Settings →
+Connections → Strava, then a resync.
 
 ### Connecting Strava, Oura and Google Calendar from the browser (phase 2)
 
@@ -167,8 +169,8 @@ server. A remote person can't run those, so the gate gets
 `/__gate/connect/{strava,oura,google}` (start) and `/…/callback` routes that
 write tokens into the person's `TRAIL_SECRETS_HOME` in exactly the shapes the
 sync scripts already read. App credentials (client id/secret) come from the
-owner's existing config files. The setup wizard and settings → connections
-show "Connect" buttons when `TRAIL_GATED=1`.
+owner's existing config files. Settings → Connections (and Today's
+connection notices) show "Connect" buttons when `TRAIL_GATED=1`.
 
 ## Owner to-dos (not code)
 
