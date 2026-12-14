@@ -1453,9 +1453,18 @@ export async function runIntake({
     for (const e of excused) say("validate", `known gap (listed unresolved): ${e}`);
 
     const dir = outDir ?? raceDir(root, slug);
+    // A GPX the athlete uploaded is the course: stage 2 reads course.gpx (or
+    // fetches links.gpx), never sources/uploads/, so without this copy an
+    // upload — a friend's only route to a course, with no web tools — never
+    // reached the build. (A re-intake copies its own, race-refresh.mjs.)
+    const uploadedGpx = manifest.find((m) => m.role === "upload" && m.kind === "gpx" && m.file);
     try {
       await moveSources(staging, dir);
       await writeJsonAtomic(path.join(dir, "sources", "manifest.json"), manifest);
+      if (uploadedGpx) {
+        await fs.copyFile(path.join(dir, "sources", uploadedGpx.file), path.join(dir, "course.gpx"));
+        say("validate", `course.gpx from the upload ${uploadedGpx.ref}`);
+      }
       await writeJsonAtomic(path.join(dir, "race.json"), race);
     } catch (e) {
       // Validation already passed at this point — an ENOSPC/EACCES here is a
