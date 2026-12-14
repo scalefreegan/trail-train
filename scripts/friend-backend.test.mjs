@@ -395,6 +395,56 @@ test("a friend's uploads are capped in total", async () => {
   }
 });
 
+// Verifier: put a 1 GB (sparse) file in a friend's root, then add a tune-up
+// with a GPX — 507, and no race folder.
+test("a friend whose root is over its quota can add nothing more, and is told whom to ask", async () => {
+  const parent = path.join(friendRoot, "races", "quota-parent-2027");
+  const made = (slug) => path.join(friendRoot, "races", slug);
+  const full = path.join(friendRoot, ".trail", "zz-quota");
+  await fs.mkdir(parent, { recursive: true });
+  await fs.writeFile(path.join(parent, "race.json"), JSON.stringify({
+    schema_version: 1, slug: "quota-parent-2027", status: "draft", name: "Quota Parent", short: "QP",
+    date: "2027-08-13", timezone: "America/Denver", distance_mi: 100, gain_ft: 10000,
+    aid_stations: [{ name: "Finish", total_mi: 100, cutoff_h: 30 }],
+  }));
+  const tuneUp = (name, gpx) => postJson("/api/races", { name, date: "2027-05-01", distance_mi: 10, gain_ft: 100, parent_slug: "quota-parent-2027", gpx: { path: gpx.path } });
+  try {
+    // under quota it works
+    const first = await uploadAs("course.gpx", "<gpx></gpx>");
+    assert.equal(first.status, 200);
+    const under = await tuneUp("Quota Under", first);
+    assert.equal(under.status, 201, under.body);
+
+    const waiting = await uploadAs("course.gpx", "<gpx></gpx>");
+    await fs.mkdir(full, { recursive: true });
+    await fs.writeFile(path.join(full, "big.bin"), "");
+    await fs.truncate(path.join(full, "big.bin"), 1024 * 1024 * 1024); // sparse
+
+    const refused = [
+      ["upload", await raw(friend.port, "POST", "/api/race-intake/upload", { body: "aid chart", headers: { "x-filename": "more.txt" } })],
+      ["quick create", await tuneUp("Quota Over", waiting)],
+      ["resync", await postJson("/api/refresh", {})],
+      ["intake", await postJson("/api/race-intake", { site_url: "http://127.0.0.1:1/", year: "2027" })],
+      ["build", await postJson("/api/race-intake/build", { slug: "quota-parent-2027" })],
+      ["plan", await postJson("/api/race-intake/plan", { slug: "quota-parent-2027" })],
+      ["refresh", await postJson("/api/race-intake/refresh", { slug: "quota-parent-2027" })],
+      ["crew export", await postJson("/api/races/quota-parent-2027/crew-export", {})],
+    ];
+    for (const [what, r] of refused) {
+      assert.equal(r.status, 507, `${what}: ${r.status} ${r.body.slice(0, 200)}`);
+      assert.match(JSON.parse(r.body).error, /^Your Trail Train storage is full \(1\.0 GB of 1\.0 GB used\) — ask the owner of this trail-train/, what);
+    }
+    assert.equal(await exists(made("quota-over-2027")), false, "no folder for the refused tune-up");
+    assert.ok(await exists(path.join(friendRoot, waiting.path)), "the upload is kept for another try");
+
+    // once there is room
+    await fs.rm(full, { recursive: true, force: true });
+    assert.equal((await tuneUp("Quota Over", waiting)).status, 201, "room again, the same upload works");
+  } finally {
+    for (const p of [full, parent, made("quota-under-2027"), made("quota-over-2027")]) await fs.rm(p, { recursive: true, force: true });
+  }
+});
+
 // Verifier: on a friend's backend, GET /@fs/etc/hosts — Vite's 403 page lists
 // its allowlist; no absolute path of the owner's may be in it.
 test("what a friend is told never names the owner's paths", async () => {

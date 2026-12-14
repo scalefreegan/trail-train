@@ -219,14 +219,16 @@ const entries = (dir: string): string[] => {
   try { return fs.readdirSync(dir) } catch { return [] }
 }
 
-/** Bytes held under `dir`. */
-export function uploadsBytes(dir: string): number {
+/** Bytes held under `dir`, not counting the directory `skip`. Symlinks are
+    counted as links and never followed. */
+export function uploadsBytes(dir: string, skip?: string): number {
   let total = 0
   for (const name of entries(dir)) {
     const p = path.join(dir, name)
+    if (p === skip) continue
     let st: fs.Stats
     try { st = fs.lstatSync(p) } catch { continue }
-    total += st.isDirectory() ? uploadsBytes(p) : st.size
+    total += st.isDirectory() ? uploadsBytes(p, skip) : st.size
   }
   return total
 }
@@ -249,6 +251,46 @@ export function removeUpload(dir: string, file: string): void {
   const top = rel.split(path.sep)[0]
   if (!top || top === '..' || path.isAbsolute(rel)) return
   fs.rmSync(path.join(dir, top), { recursive: true, force: true })
+}
+
+/* ---- a friend's storage ---- */
+
+/** What a friend's root may hold when TRAIL_ROOT_QUOTA_MB says nothing: room
+    for years of snapshots and race folders (a few MB each, a GPX up to 64)
+    and a bound on what one person can take of the owner's disk. */
+export const DEFAULT_ROOT_QUOTA_MB = 1024
+
+/** TRAIL_ROOT_QUOTA_MB: a whole number of MB, 1 or more. Blank is the
+    default; anything else is the default too, with a warning — a typo must
+    not read as "no limit". */
+export function parseRootQuota(raw: string | undefined): { mb: number; warning: string | null } {
+  const spec = (raw ?? '').trim()
+  if (!spec) return { mb: DEFAULT_ROOT_QUOTA_MB, warning: null }
+  const n = /^\d+$/.test(spec) ? Number(spec) : NaN
+  if (Number.isSafeInteger(n) && n >= 1) return { mb: n, warning: null }
+  return {
+    mb: DEFAULT_ROOT_QUOTA_MB,
+    warning: `[dev-api] ignoring TRAIL_ROOT_QUOTA_MB="${spec}" — it must be a whole number of MB, 1 or more; using ${DEFAULT_ROOT_QUOTA_MB}`,
+  }
+}
+
+const readableSize = (mb: number) => (mb < 1024 ? `${Math.floor(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`)
+
+/**
+ * Why a friend may not add `incoming` more bytes to their root, or null when
+ * they may. Asked before anything that adds files; the owner (and the ungated
+ * app) is never limited. The backend's own dependency cache
+ * (TRAIL_VITE_CACHE_DIR) is not theirs and is not counted. There is no way to
+ * delete a race from the app, so the sentence points at the owner.
+ */
+export function rootQuotaRefusal(root: string, incoming = 0, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!isFriendBackend(env)) return null
+  const quota = parseRootQuota(env.TRAIL_ROOT_QUOTA_MB).mb
+  const cache = parseCacheDir(env.TRAIL_VITE_CACHE_DIR).dir
+  const used = uploadsBytes(path.resolve(root), cache)
+  if (used + Math.max(incoming, 1) <= quota * 1024 * 1024) return null
+  const state = used >= quota * 1024 * 1024 ? 'is full' : 'does not have room for this'
+  return `Your Trail Train storage ${state} (${readableSize(used / (1024 * 1024))} of ${readableSize(quota)} used) — ${ASK_OWNER} for more room.`
 }
 
 /* ---- the owner's paths, kept out of a friend's answers ---- */
