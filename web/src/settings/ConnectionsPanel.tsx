@@ -216,15 +216,20 @@ export function ConnectionsPanel({ focus, onSelectTab }: {
         {working} of {cards.length} connected{needs > 0 && ` · ${needs} need${needs === 1 ? "s" : ""} you`}
       </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        {/* a failed connect waits for the gate's answer: a link that still
+            holds makes it a reconnect that did not take, not a lost one */}
         {cards.map((c) => <ConnectionCard key={c.key} card={c} focused={focus === c.key} gated={gated}
-            result={gated && result?.service === c.key ? result : null} />)}
+            result={gated && result?.service === c.key && (result.ok || connections.data || connections.failed) ? result : null}
+            stillLinked={isService(c.key) && connections.data?.[c.key]?.connected === true} />)}
       </div>
     </div>
   );
 }
 
-function ConnectionCard({ card, focused, gated, result }: {
+function ConnectionCard({ card, focused, gated, result, stillLinked }: {
   card: Card; focused: boolean; gated: boolean; result: ConnectResult | null;
+  /** the gate still has a link for this service */
+  stillLinked: boolean;
 }) {
   const { key, title, role, status, holds, fix, steps } = card;
   const { state, syncedAt, problem } = status;
@@ -261,7 +266,7 @@ function ConnectionCard({ card, focused, gated, result }: {
       <p className="settings-hint" style={{ marginTop: 6 }}>{role}</p>
       {result && (
         <p role="alert" style={{ marginTop: 10, fontSize: 13, lineHeight: 1.55, color: result.ok ? "var(--pine)" : "var(--ember)" }}>
-          {connectMessage(result)}
+          {connectMessage(result, stillLinked)}
         </p>
       )}
       {state !== "loading" && state !== "missing" && (

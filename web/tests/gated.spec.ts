@@ -107,6 +107,16 @@ test('coming back from a connect says how it went on that card and cleans the ad
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
+test('a reconnect that did not take says the old link still works, not that it is gone', async ({ page }) => {
+  await mockGate(page, { linked: { strava: true }, calls: [] })
+  await page.goto(`${base}/?connect_error=strava&reason=denied#/settings/connections/strava`)
+  const strava = card(page, 'Strava')
+  await expect(strava.getByRole('alert'))
+    .toHaveText('Strava was not reconnected: access was declined. Your existing link still works.')
+  await expect(strava).toContainText('Strava account linked.')
+  await expect(strava).not.toContainText('was not connected')
+})
+
 test('a provider the owner has not set up is not offered', async ({ page }) => {
   await mockGate(page, { unavailable: ['oura', 'google'], calls: [] })
   await page.goto(`${base}/#/settings/connections`)
