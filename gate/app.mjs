@@ -411,7 +411,10 @@ export function createGate({
     }
     let body
     try { body = JSON.parse(await readBody(req)) } catch (e) {
-      return sendJson(res, e.status ?? 400, { code: 'bad_request', error: 'That sign-in request was malformed.' })
+      if (e.status === 413) {
+        return sendJson(res, 413, { code: 'bad_request', error: 'That sign-in request was too large.' }, e.close ? { connection: 'close' } : {})
+      }
+      return sendJson(res, 400, { code: 'bad_request', error: 'That sign-in request was malformed.' })
     }
     const cookies = parseCookies(req.headers.cookie)
     let identity

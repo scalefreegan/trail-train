@@ -127,6 +127,31 @@ test('sign-in refusals over HTTP: no nonce cookie, someone else\'s nonce, a bad 
   assert.equal(r.status, 200, 'refusals before the token checked out spent nothing: the same token with everything right does sign in')
 })
 
+test('an oversized sign-in body is answered 413, not with a dropped connection', async (t) => {
+  const g = await startGate(t)
+  const abc = cookieValue((await g.call({ path: '/__gate/login' })).headers['set-cookie'], 'tt_nonce')
+  for (const size of [20_000, 2_000_000]) {
+    const body = JSON.stringify({ credential: 'a'.repeat(size) })
+    const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), cookie: `tt_nonce=${abc}` }, body })
+      .catch((e) => ({ status: `ERR ${e.code}` }))
+    assert.equal(r.status, 413, `a ${size}-byte body`)
+    assert.equal(r.json?.code, 'bad_request')
+  }
+  // Past what is worth reading, it is still an answer (the connection then closes).
+  const huge = await new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port: g.port, method: 'POST', path: '/__gate/google', agent: false,
+      headers: { host: g.hostHeader, origin: g.local, 'content-type': 'application/json', 'content-length': 64 * 1024 * 1024 } }, (res) => {
+      res.resume()
+      resolve({ status: res.statusCode, connection: res.headers.connection })
+      req.destroy()
+    })
+    req.on('error', (e) => resolve({ status: `ERR ${e.code}` }))
+    setTimeout(() => { resolve({ status: 'no answer in 5 s' }); req.destroy() }, 5000).unref()
+    req.write('{"credential":"')
+  })
+  assert.deepEqual(huge, { status: 413, connection: 'close' })
+})
+
 test('a credential signs in once: replayed with the nonce read out of it, or with one the gate never issued, it is refused', async (t) => {
   const g = await startGate(t)
   const { res } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
