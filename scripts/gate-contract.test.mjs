@@ -9,7 +9,16 @@ import {
 } from "../web/src/account/gateContract.ts";
 import { parseSettingsHash } from "../web/src/settings/route.ts";
 import { ALLOWANCE_USED_UP as SERVER_SENTENCE } from "./agent-run.mjs";
-import { PROVIDERS, REASONS, settingsLocation } from "../gate/connect.mjs";
+
+// The gate is a package of its own, with its own install (`npm ci` in gate/).
+// Without that install the checks against it are skipped, and say why; a gate
+// module that is missing or broken still fails.
+const gate = await import("../gate/connect.mjs").catch((e) => {
+  if (e?.code === "ERR_MODULE_NOT_FOUND" && /Cannot find package/.test(e.message)) return null;
+  throw e;
+});
+const needsGate = gate ? {} : { skip: "gate/ has no node_modules: run `npm ci` in gate/ to hold the app against the gate" };
+const { PROVIDERS, REASONS, settingsLocation } = gate ?? {};
 
 test("the browser's copy of the cap's sentence is the server's", () => {
   assert.equal(ALLOWANCE_USED_UP, SERVER_SENTENCE);
@@ -28,7 +37,7 @@ test("only a 401 that says signed_out is a lost session", () => {
   assert.equal(isSignedOut(403, { code: "signed_out" }), false);
 });
 
-test("the app knows the gate's providers by the same names", () => {
+test("the app knows the gate's providers by the same names", needsGate, () => {
   assert.deepEqual([...SERVICES].sort(), Object.keys(PROVIDERS).sort());
   for (const svc of SERVICES) assert.equal(SERVICE_NAME[svc], PROVIDERS[svc].name);
 });
@@ -39,7 +48,7 @@ const landing = (svc, reason) => {
   return { result: parseConnectResult(url.search), route: parseSettingsHash(url.hash), rest: withoutConnectResult(url.search) };
 };
 
-test("every redirect the gate sends lands on the service's card and is read", () => {
+test("every redirect the gate sends lands on the service's card and is read", needsGate, () => {
   for (const svc of Object.keys(PROVIDERS)) {
     assert.deepEqual(landing(svc), {
       result: { ok: true, service: svc }, route: { tab: "connections", focus: svc }, rest: "",
@@ -54,7 +63,7 @@ test("every redirect the gate sends lands on the service's card and is read", ()
   assert.equal(connectUrl("oura"), "/__gate/connect/oura");
 });
 
-test("every reason code the gate has gets its own sentence", () => {
+test("every reason code the gate has gets its own sentence", needsGate, () => {
   const said = REASONS.map((reason) => connectMessage({ ok: false, service: "oura", reason }));
   assert.equal(new Set(said).size, REASONS.length);
   for (const s of said) assert.doesNotMatch(s, /something went wrong|_/);
