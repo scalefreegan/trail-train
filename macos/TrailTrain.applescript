@@ -56,11 +56,25 @@ property gatePattern : "/Users/brooks/Documents/git/trail-train/gate/server.mjs$
 -- starting up ends these itself too, from ~/.trail-train/backends; this is
 -- for a launch that finds no gate at all, only what one left.)
 property orphanPattern : "^[^ ]+ /Users/brooks/Documents/git/trail-train/web/node_modules/vite/bin/vite\\.js --port [0-9]+ --host 127\\.0\\.0\\.1 --strictPort$"
--- Ends each one: its children's groups first (a coach run leads its own,
--- and once the vite is gone it could no longer be found), then its own
--- group; TERM, and KILL to whatever is still there after 5 s. Run by /bin/sh
--- with the pattern as $1 (stopOrphanBackends).
-property orphanStop : "alive() { for c; do kill -0 -- -$c 2>/dev/null || kill -0 $c 2>/dev/null && return 0; done; return 1; }; sig() { s=$1; shift; for c; do kill -$s -- -$c 2>/dev/null || kill -$s $c 2>/dev/null; done; }; for p in $(pgrep -P 1 -f \"$1\"); do t=$(pgrep -P $p; echo $p); sig TERM $t; i=0; while [ $i -lt 20 ] && alive $t; do sleep 0.25; i=$((i+1)); done; alive $t && sig KILL $t; done; true"
+-- Ends each one: everything below it first, read in one pass before
+-- anything is signalled (a coach run leads its own group, and an agent run
+-- is started by a script the vite ran, so both are a level or two down, and
+-- once their parent is gone they could no longer be found), each with the
+-- group it leads, then its own group; TERM, and KILL to whatever is still
+-- there after 5 s. Run by /bin/sh with the pattern as $1 (stopOrphanBackends).
+property orphanStop : "desc() { for c in $(pgrep -P $1); do echo $c; desc $c; done; }; alive() { for c; do kill -0 -- -$c 2>/dev/null || kill -0 $c 2>/dev/null && return 0; done; return 1; }; sig() { s=$1; shift; for c; do kill -$s -- -$c 2>/dev/null || kill -$s $c 2>/dev/null; done; }; for p in $(pgrep -P 1 -f \"$1\"); do t=$(desc $p; echo $p); sig TERM $t; i=0; while [ $i -lt 20 ] && alive $t; do sleep 0.25; i=$((i+1)); done; alive $t && sig KILL $t; done; true"
+-- Stops this checkout's gate: $1 is gatePattern, $2 the signal. TERM goes
+-- to the gate (its group, when it leads one: the helper starts it so), and
+-- the gate stops its backends and everything they started itself. KILL is
+-- for a gate still there 10 s after TERM: hung, so it will stop nothing.
+-- It is frozen first (STOP: it starts nothing more), then everything below
+-- it is read in one pass while the tree still holds together — the vites, a
+-- script one ran, and the `claude` runs those started detached, each in a
+-- group and session of its own, which would otherwise be re-parented to
+-- launchd and run on where no later gate or launch could find them — and
+-- each of those, with the group it leads, is killed before the gate is.
+-- Run by /bin/sh (stopServers); never matches its own shell.
+property gateStop : "desc() { for c in $(pgrep -P $1); do echo $c; desc $c; done; }; for p in $(pgrep -f \"$1\"); do [ $p = $$ ] || [ $p = $PPID ] && continue; if [ \"$2\" = KILL ]; then kill -STOP $p 2>/dev/null; for c in $(desc $p); do kill -KILL -- -$c 2>/dev/null || kill -KILL $c 2>/dev/null; done; fi; kill -$2 -- -$p 2>/dev/null || kill -$2 $p 2>/dev/null; done; true"
 property wasUp : false
 -- set at each launch from gateConfigured(); the helper decides by the same file
 property gated : false
@@ -264,20 +278,17 @@ end stopOrphanBackends
 -- Stop this checkout's server, whichever kind is up. vite by its command
 -- line, as always. The gate through its process group: the helper starts it
 -- as a group leader, and TERM lets it stop the backends it started before it
--- exits (each leads its own group, so a coach run mid-flight goes with its
--- vite). KILL gives it no such chance, so then its children's groups go
--- first. A gate that does not lead a group (started under npm) has no group
--- of its own to signal, and only the gate is signalled. Backends a killed
--- gate left behind go too, whatever the signal (stopOrphanBackends escalates
--- by itself).
+-- exits (with everything they started, detached coach runs included). KILL
+-- gives it no such chance, so then everything below it goes first (gateStop).
+-- A gate that does not lead a group (started under npm) has no group of its
+-- own to signal, and only the gate is signalled. Backends a killed gate left
+-- behind go too, whatever the signal (stopOrphanBackends escalates by itself).
 on stopServers(sig)
 	try
 		do shell script "pkill -" & sig & " -f " & quoted form of killPattern
 	end try
-	set kids to ""
-	if sig is "KILL" then set kids to "for c in $(pgrep -P $p); do kill -KILL -- -$c 2>/dev/null || kill -KILL $c; done; "
 	try
-		do shell script "for p in $(pgrep -f " & quoted form of gatePattern & "); do " & kids & "kill -" & sig & " -- -$p 2>/dev/null || kill -" & sig & " $p; done"
+		do shell script "/bin/sh -c " & quoted form of gateStop & " sh " & quoted form of gatePattern & " " & sig
 	end try
 	stopOrphanBackends()
 end stopServers
