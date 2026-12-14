@@ -28,7 +28,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { arg, isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, keptReplyNote, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { loadRaceFolder, loadRaceFolderAt, raceDir } from "./race-config.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { loadFactsFromRoot } from "./facts.mjs";
@@ -1167,7 +1167,7 @@ export async function planRace({
   } catch (e) {
     const where = await parkFailedPlan(e.message);
     step("validate", "error", { message: e.message });
-    throw new Error(`plan agent did not return JSON: ${e.message}\n(raw agent output saved to ${where})`);
+    throw new Error(`plan agent did not return JSON: ${e.message}\n${keptReplyNote(where)}`);
   }
   const check = validatePlanOutput(out, race, { window });
   warnings.push(...check.warnings);
@@ -1175,7 +1175,7 @@ export async function planRace({
   if (!check.ok) {
     const where = await parkFailedPlan(check.errors.join("; "));
     step("validate", "error", { message: check.errors.join("; ") });
-    throw new Error(`plan agent output failed the contract:\n  · ${check.errors.join("\n  · ")}\n(raw agent output saved to ${where})`);
+    throw new Error(`plan agent output failed the contract:\n  · ${check.errors.join("\n  · ")}\n${keptReplyNote(where)}`);
   }
   step("validate", "done", { unresolved: check.unresolved.length });
 

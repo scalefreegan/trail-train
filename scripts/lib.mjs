@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isFriendBackend } from "../web/backend-env.ts";
+import { ASK_OWNER, isFriendBackend } from "../web/backend-env.ts";
 
 // The one rule for "is this a friend's backend" lives in web/backend-env.ts,
 // which web/vite.config.ts imports too; re-exported so scripts need not know.
@@ -179,3 +179,10 @@ export async function scratchDir(root = projectRoot()) {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
+
+/** The end of an error about an agent reply that was kept for inspection:
+ *  where it is, for whoever can open it. A friend cannot (it is a file on the
+ *  owner's Mac), so they are told who can. */
+export const keptReplyNote = (where) => (isFriendBackend()
+  ? `(the agent's reply was kept — if this keeps happening, ${ASK_OWNER})`
+  : `(raw agent output saved to ${where})`);
