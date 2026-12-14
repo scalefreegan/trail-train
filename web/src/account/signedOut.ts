@@ -1,5 +1,6 @@
 import { isSignedOut, loginUrl } from "./gateContract";
 import { goWithoutAsking, pageIsGoing } from "./leaving";
+import { forgetNamed } from "./person";
 import { injectedGated } from "./useGate";
 
 /* ------------------------------------------------------------------ */
@@ -33,6 +34,7 @@ window.fetch = async (input, init) => {
     // Without asking: unsaved edits cannot be saved by a session that has
     // gone, and a "Leave site?" held here would keep this person's page up
     // for whoever signs in next on this browser.
+    forgetNamed();
     goWithoutAsking(() => window.location.assign(loginUrl(window.location)));
   }
   return res;

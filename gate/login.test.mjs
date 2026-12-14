@@ -24,8 +24,10 @@ async function signInFrom({ next, hash, answer = (sent) => ({ ok: true, next: se
   const box = { dataset: { clientId: 'cid', nonce: 'n0nce', next }, clientWidth: 320 }
   const status = { textContent: '', hidden: true }
   const google = { accounts: { id: { initialize: (o) => { credentialCallback = o.callback }, renderButton: () => {} } } }
+  const session = new Map()
   const window = {
-    location: { hash, replace: (u) => went.push(u) },
+    location: { hash, replace: (u) => went.push({ to: u, marked: session.get('trail-train.signed-in') ?? null }) },
+    sessionStorage: { setItem: (k, v) => session.set(k, String(v)) },
   }
   const document = {
     getElementById: (id) => (id === 'google' ? box : id === 'status' ? status : null),
@@ -35,20 +37,28 @@ async function signInFrom({ next, hash, answer = (sent) => ({ ok: true, next: se
   const fetch = async (_url, init) => {
     posted = JSON.parse(init.body)
     const body = answer(posted)
-    return { ok: true, json: async () => body }
+    return { ok: !body.code, json: async () => body }
   }
   vm.runInNewContext(SCRIPT, { window, document, fetch, Promise, JSON, Math, queueMicrotask })
   for (let i = 0; i < 20 && !credentialCallback; i++) await new Promise((r) => setImmediate(r))
   assert.ok(credentialCallback, 'Google was initialized')
   credentialCallback({ credential: 'id-token' })
   for (let i = 0; i < 20 && !went.length; i++) await new Promise((r) => setImmediate(r))
-  return { posted, went }
+  return { posted, went: went.map((w) => w.to), marked: went.map((w) => w.marked) }
 }
 
 test('a deep link survives sign-in: the fragment the server never saw goes back on `next`', async () => {
   const { posted, went } = await signInFrom({ next: '/', hash: '#/settings/connections' })
   assert.equal(posted.next, '/#/settings/connections')
   assert.deepEqual(went, ['/#/settings/connections'])
+})
+
+test('the way back into the app is marked as a fresh sign-in first, so it waits for the gate to name who it is', async () => {
+  const { marked } = await signInFrom({ next: '/', hash: '' })
+  assert.deepEqual(marked, ['1'])
+  const refused = await signInFrom({ next: '/', hash: '', answer: () => ({ code: 'not_invited' }) })
+  assert.deepEqual(refused.went, ['/__gate/not-invited'])
+  assert.deepEqual(refused.marked, [null], 'no app load follows a refusal')
 })
 
 test('a `next` that already carries a fragment (an in-app 401 encodes it) is left alone', async () => {

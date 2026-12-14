@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { allowanceLabel } from "./gateContract";
+import { forgetNamed } from "./person";
 import { useMe } from "./useGate";
 
 /** Who is signed in, what their AI allowance is, and the way out. At the foot
@@ -17,7 +18,9 @@ export function AccountSection({ confirmLeave }: { confirmLeave: () => boolean }
       const r = await fetch("/__gate/logout", { method: "POST" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       // what this browser holds stays for the same person coming back; anyone
-      // else who signs in here has it wiped first (account/person.ts)
+      // else who signs in here has it wiped first, and nothing of it is shown
+      // in this tab again until the gate has named who that is (account/person.ts)
+      forgetNamed();
       window.location.assign("/__gate/login");
     } catch (e) {
       setError(`Sign out did not work (${(e as Error).message}). Try again.`);

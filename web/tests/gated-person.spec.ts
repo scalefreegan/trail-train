@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import { chromium, type BrowserContext } from '@playwright/test'
 import { test, expect, MM, type Page } from './trail-train'
 import { makeProjectRoot, startServer } from './launch.mjs'
@@ -33,13 +34,16 @@ const B = 'fixui-b@example.com'
 const PRIVATE = 'fixui private question'
 const chat = JSON.stringify([{ role: 'user', content: `${PRIVATE} about my knee` }])
 
-type Gate = { person: string | null; owner: boolean }
+/** `meDelayMs`: how long the gate takes to say who is signed in (a phone on
+    a weak tailnet link). */
+type Gate = { person: string | null; owner: boolean; meDelayMs?: number }
 
 async function standInGate(context: BrowserContext, person: string | null, owner = false): Promise<Gate> {
   const gate: Gate = { person, owner }
-  await context.route('**/__gate/**', (route) => {
+  await context.route('**/__gate/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (path === '/__gate/me') {
+      if (gate.meDelayMs) await new Promise((r) => setTimeout(r, gate.meDelayMs))
       return gate.person
         ? route.fulfill({ json: { email: gate.person, owner: gate.owner, dailyAgentRuns: 10 } })
         : route.fulfill({ status: 401, json: { code: 'signed_out', error: 'Sign in to Trail Train.' } })
@@ -187,17 +191,34 @@ test('a gate that tells two tabs different people cannot have them reload each o
 })
 
 test('a gate that cannot be reached wipes nothing, and a lost session goes to sign-in with everything kept', async ({ page, context }) => {
-  await standInGate(context, null)
+  const gate = await standInGate(context, A)
   await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  // a's own tab, named by the gate once
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+
+  // offline (race day, no signal): the gate's own endpoint is out of reach,
+  // and this tab, which the gate named a before, still opens on a's data
+  await page.route('**/__gate/me', (route) => route.abort('internetdisconnected'))
+  await page.reload()
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+  await page.unroute('**/__gate/me')
+
+  // the session goes: sign-in, with everything kept for a coming back
+  gate.person = null
   await page.goto(`${base}/`)
   await expect(page).toHaveURL(`${base}/__gate/login?next=%2F`)
   expect(pick(await storage(page), ['trail-train.person', 'coach-chat'])).toEqual({ 'trail-train.person': A, 'coach-chat': chat })
 
-  // offline: the gate's own endpoint is out of reach, the app still opens on a's data
+  // and once a session has ended in this tab, no answer is no longer enough
+  // to show what is kept: whoever signs in next may not be a
   await page.route('**/__gate/me', (route) => route.abort('internetdisconnected'))
+  await recordEver(page, PRIVATE)
   await page.goto(`${base}/`)
-  await openCoach(page)
-  await expect(page.getByText(PRIVATE)).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Could not check who is signed in' })).toBeVisible()
+  expect(await ever(page)).toEqual([])
 })
 
 test('someone else\'s stored data is wiped before it can be shown', async ({ page, context }) => {
@@ -302,15 +323,18 @@ test('a gate that answers with an error is asked again, and its answer comes bef
   expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
 })
 
-test('offline, the last person\'s page opens; when the gate is reached and names someone else, it closes and is wiped', async ({ page, context }) => {
-  await standInGate(context, B)
+test('offline, a tab the gate named a before opens on a\'s page; when the gate is reached and names someone else, it closes and is wiped', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
   await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await openCoach(page)
   let offline = true
   await page.route('**/__gate/me', (route) => (offline ? route.abort('internetdisconnected') : route.fallback()))
-  await page.goto(`${base}/`)
+  await page.reload()
   await openCoach(page)
   await expect(page.getByText(PRIVATE)).toBeVisible()
 
+  gate.person = B
   offline = false
   await expect(page.getByText(PRIVATE)).toBeHidden({ timeout: 8000 })
   await openCoach(page)
@@ -318,6 +342,70 @@ test('offline, the last person\'s page opens; when the gate is reached and names
   const left = await storage(page)
   expect(left['trail-train.person']).toBe(B)
   expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
+})
+
+/* ---- what shows before the gate has said who is here ---- */
+
+const checking = (page: Page) => page.getByRole('status').filter({ hasText: 'Checking who is signed in' })
+
+test('right after a sign-in, a slow gate shows nothing of the last person\'s, however long it takes, and then wipes it', async ({ page, context }) => {
+  const gate = await standInGate(context, B)
+  gate.meDelayMs = 6000
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  // The real sign-in page script (gate/public/login.js), with Google stood in:
+  // it signs b in and sends the tab on into the app, as the gate's page does.
+  await context.route('**/__gate/login.js', (route) => route.fulfill({
+    contentType: 'text/javascript', path: path.join(import.meta.dirname, '..', '..', 'gate', 'public', 'login.js'),
+  }))
+  await context.route('https://accounts.google.com/gsi/client', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: 'window.google = { accounts: { id: { initialize: (o) => { window.signInWith = o.callback }, renderButton: () => {} } } }',
+  }))
+  await page.route(`${base}/__gate/login`, (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<p id="status" hidden></p><div id="google" data-client-id="cid" data-nonce="n" data-next="/"></div><script src="/__gate/login.js"></script>',
+  }))
+  await page.route('**/__gate/google', (route) => route.fulfill({ json: { ok: true, next: '/' } }))
+  await recordEver(page, PRIVATE)
+  await page.goto(`${base}/__gate/login`)
+  await page.waitForFunction(() => typeof (window as unknown as { signInWith?: unknown }).signInWith === 'function')
+  await page.evaluate(() => (window as unknown as { signInWith: (r: { credential: string }) => void }).signInWith({ credential: 'token' }))
+  await expect(page).toHaveURL(`${base}/`)
+
+  // past the 3 s the app waits for a slow gate elsewhere: still only a word
+  await expect(checking(page)).toBeVisible()
+  await page.waitForTimeout(3500)
+  await expect(page.getByRole('tablist', { name: 'view' })).toHaveCount(0)
+  // then the gate names b, and b's app opens on nothing of a's
+  await openCoach(page)
+  await expect(checking(page)).toHaveCount(0)
+  expect(await ever(page)).toEqual([])
+  const left = await storage(page)
+  expect(left['trail-train.person']).toBe(B)
+  expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
+})
+
+test('a tab the gate has not named anyone in shows nothing stored while the gate is slow, with or without a sign-in', async ({ page, context }) => {
+  const gate = await standInGate(context, B)
+  gate.meDelayMs = 6000
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  await recordEver(page, PRIVATE)
+  await page.goto(`${base}/`)
+  await expect(checking(page)).toBeVisible()
+  await openCoach(page)
+  expect(await ever(page)).toEqual([])
+  expect((await storage(page))['trail-train.person']).toBe(B)
+})
+
+test('a tab the gate named a in opens on a\'s page after a few seconds of a slow gate, as on race day with a weak signal', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  gate.meDelayMs = 15_000
+  await page.reload()
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
 })
 
 /** A browser that keeps pages in its back/forward cache, as Chrome does:

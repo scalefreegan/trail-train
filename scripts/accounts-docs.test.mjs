@@ -36,4 +36,9 @@ test("PRIVACY and the README say that signing out leaves the browser's copy, and
     assert.match(doc, /different\*? (Trail Train )?person signs in/);
     assert.match(doc, /clear the site's data/);
   }
+  // web/src/account/person.ts: nothing kept is shown before the gate has
+  // named who is signed in (outside a tab it has named that person in)
+  assert.match(privacy, /shows nothing it kept until Trail Train has confirmed who signed in/);
+  assert.doesNotMatch(privacy, /offline on race day included/, "a new sign-in never opens on what is kept");
+  assert.match(readme, /Nothing kept is\s+shown before the gate has said who is signed in/);
 });

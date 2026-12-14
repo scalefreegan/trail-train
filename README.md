@@ -883,10 +883,12 @@ What turning it on does (the design is in
   Your own folder has no limit.
 - **Sign-out keeps the browser's copy.** What the app keeps in the browser
   (coach chat, drafts, race-day position, offline race copies) stays after
-  signing out, so the same person comes back to it, offline on race day
-  included. It is wiped when a *different* Trail Train person signs in on
-  that browser. On a shared or borrowed computer, clear the site's data in
-  the browser after signing out.
+  signing out, so the same person comes back to it. It is wiped when a
+  *different* Trail Train person signs in on that browser. Nothing kept is
+  shown before the gate has said who is signed in. The one exception is a
+  tab the gate has already confirmed that same person in: a race-day reload
+  there opens with no signal. On a shared or borrowed computer, clear the
+  site's data in the browser after signing out.
 
 ### Setting it up
 
