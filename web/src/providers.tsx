@@ -13,6 +13,7 @@ import {
   useBlockConfig,
 } from "./data";
 import { ALLOWANCE_USED_UP } from "./account/gateContract";
+import { checkSession } from "./account/signedOut";
 import { cacheGet, cachePutBounded } from "./race/offlineCache";
 
 /* ------------------------------------------------------------------ */
@@ -104,6 +105,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (e) {
       setLastLog(`error: ${(e as Error).message}`);
+      // a stream the gate cut (the session ended under it) is a sign-in
+      checkSession();
     } finally {
       // bump key so subscribers refetch /strava.json etc
       setKey((k) => k + 1);

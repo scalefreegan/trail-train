@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useGated } from "./account/useGate";
+import { checkSession } from "./account/signedOut";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useRefresh, REFRESH_STEPS,
@@ -3286,6 +3287,8 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       }
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
+        // a stream the gate cut (the session ended under it) is a sign-in
+        checkSession();
         setMessages((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", content: `network error: ${(e as Error).message}`, meta: { error: true } }]);
       }
     } finally {

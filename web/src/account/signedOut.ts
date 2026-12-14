@@ -1,4 +1,5 @@
 import { isSignedOut, loginUrl } from "./gateContract";
+import { injectedGated } from "./useGate";
 
 /* ------------------------------------------------------------------ */
 /*  A session that ends under an open page (expired, signed out in     */
@@ -25,3 +26,18 @@ window.fetch = async (input, init) => {
   }
   return res;
 };
+
+/** Ask the gate whether this page's session still stands; when it does not,
+    the wrapper above goes to sign-in. Behind the gate only; never throws. */
+export function checkSession(): void {
+  if (!injectedGated()) return;
+  void fetch("/__gate/me").catch(() => { /* the gate itself is down: nothing to tell */ });
+}
+
+/* The gate also ends a session by closing what the page holds open (a person
+   taken off the list): the HMR socket closes, and Vite then only polls for its
+   server, which never answers a session that has gone — so an idle page kept
+   the whole dashboard up until its next click. A closed socket asks instead.
+   A backend restart closes it too; then the gate says the session stands and
+   Vite reloads the page as usual. */
+import.meta.hot?.on("vite:ws:disconnect", checkSession);
