@@ -282,7 +282,8 @@ test('open redirects are refused wherever next is read', async (t) => {
   assert.equal(already.status, 302)
   assert.equal(already.headers.location, '/', 'already signed in: straight on, but only to a local path')
   const signedOutNav = await g.call({ path: '//evil.example/x', headers: NAV })
-  assert.equal(signedOutNav.headers.location, `/__gate/login?next=${encodeURIComponent('/')}`, 'a scheme-relative request path is not echoed into next')
+  assert.equal(signedOutNav.status, 400, 'a scheme-relative request path is refused outright, never echoed into next')
+  assert.equal(signedOutNav.headers.location, undefined)
 })
 
 test('Host must be a configured origin\'s; state changes need a configured Origin', async (t) => {
