@@ -1106,3 +1106,32 @@ test("planRace refuses a real-looking but unconfirmed date the same as no date a
   assert.equal(out.block, null);
   assert.ok(!out.wrote.includes(`races/${slug}/block.json`));
 });
+
+test("a friend whose plan reply is rejected is not handed a path on the owner's Mac", async (t) => {
+  const mm = await mm100();
+  if (!mm) return t.skip(`races/${MM100}/ not in this checkout`);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "trail-train-plan-"));
+  const before = process.env.TRAIL_SECRETS_HOME;
+  process.env.TRAIL_SECRETS_HOME = path.join(tmp, "secrets"); // what makes a backend a friend's
+  t.after(async () => {
+    if (before === undefined) delete process.env.TRAIL_SECRETS_HOME;
+    else process.env.TRAIL_SECRETS_HOME = before;
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+  const slug = "future-race-2027";
+  const dir = path.join(tmp, "races", slug);
+  await fs.cp(path.join(ROOT, "races", MM100), dir, { recursive: true });
+  const race = { ...mm.race, slug, status: "draft", date: "2027-08-13", distance_mi: 104, gain_ft: 19000 };
+  await fs.writeFile(path.join(dir, "race.json"), JSON.stringify(race, null, 2));
+
+  const err = await planRace({
+    root: tmp,
+    slug,
+    today: new Date(2027, 4, 18),
+    runAgent: async () => ({ text: "not json", wrapper: {}, retried: false }),
+  }).then(() => null, (e) => e);
+  assert.match(err.message, /plan agent did not return JSON/);
+  assert.match(err.message, /reply was kept — if this keeps happening, ask the owner/);
+  assert.doesNotMatch(err.message, /races\/|agent-output|saved to/);
+  assert.equal(await fs.readFile(path.join(dir, "build", "plan-agent-output.json"), "utf8"), "not json", "still kept");
+});

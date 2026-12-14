@@ -27,7 +27,7 @@ import { RACE_SCHEMA_VERSION, listRaces, raceDir, raceKind, validateRaceJson } f
 import { raceStart, isValidTimeZone } from "./clock.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { parseGpx } from "./aid-match.mjs";
-import { arg, isFriendBackend, isMainModule, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
+import { arg, isFriendBackend, isMainModule, keptReplyNote, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
 import { fetchPublic } from "./safe-fetch.mjs";
 
 const exec = promisify(execFile);
@@ -1420,7 +1420,7 @@ export async function runIntake({
     const abort = async (slugForOutput, reason, message) => {
       const where = await saveRawOutput({ root, slug: slugForOutput, outDir, staging, sourcesDir, raw: text, reason });
       if (where.kept) keepStaging = true;
-      throw new Error(`${message}\n(raw agent output saved to ${where.path})`);
+      throw new Error(`${message}\n${keptReplyNote(where.path)}`);
     };
 
     let draft;
