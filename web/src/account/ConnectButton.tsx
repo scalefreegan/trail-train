@@ -13,7 +13,7 @@ export function ConnectService({ service }: { service: Service }) {
     // the owner can fix it: the gate's page for it names the file to fill in
     return (
       <p className="settings-hint" style={{ marginTop: 10 }}>
-        Not available on this trail-train yet.
+        Not available on this Trail Train yet — ask its owner.
         {owner && <> <a href={connectUrl(service)} style={{ color: "var(--lamp)" }}>Set up {name}</a></>}
       </p>
     );

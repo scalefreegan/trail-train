@@ -1,0 +1,233 @@
+import fs from 'node:fs/promises'
+import type { BrowserContext } from '@playwright/test'
+import { test, expect, MM, type Page } from './trail-train'
+import { makeProjectRoot, startServer } from './launch.mjs'
+
+/**
+ * Behind the gate one browser can be used by several people in turn. What it
+ * holds (coach chat, planner knobs, race-day position, drafts) stays through a
+ * sign-out for the same person coming back, and is wiped, in every open tab,
+ * when someone else signs in (web/src/account/person.ts).
+ *
+ * The gate is stood in for per browser context, as the real one is per
+ * session cookie: every tab is told the same person, until that changes.
+ */
+
+let base = ''
+let root = ''
+let stop: () => Promise<void> = async () => {}
+
+test.beforeAll(async () => {
+  root = await makeProjectRoot()
+  const server = await startServer({ root, extraEnv: { TRAIL_GATED: '1' } })
+  base = server.baseURL
+  stop = server.stop
+})
+test.afterAll(async () => {
+  await stop()
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+const A = 'fixui-a@example.com'
+const B = 'fixui-b@example.com'
+const PRIVATE = 'fixui private question'
+const chat = JSON.stringify([{ role: 'user', content: `${PRIVATE} about my knee` }])
+
+type Gate = { person: string | null; owner: boolean }
+
+async function standInGate(context: BrowserContext, person: string | null, owner = false): Promise<Gate> {
+  const gate: Gate = { person, owner }
+  await context.route('**/__gate/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/__gate/me') {
+      return gate.person
+        ? route.fulfill({ json: { email: gate.person, owner: gate.owner, dailyAgentRuns: 10 } })
+        : route.fulfill({ status: 401, json: { code: 'signed_out', error: 'Sign in to Trail Train.' } })
+    }
+    if (path === '/__gate/logout') {
+      gate.person = null
+      return route.fulfill({ json: { ok: true } })
+    }
+    if (path === '/__gate/login') return route.fulfill({ contentType: 'text/html', body: '<h1>fixui sign in</h1>' })
+    return route.fulfill({
+      json: Object.fromEntries(['strava', 'oura', 'google'].map((s) => [s, { connected: false, available: true }])),
+    })
+  })
+  // nothing here may reach a real coach
+  await context.route('**/api/chat', (route) => route.abort())
+  return gate
+}
+
+/** What the browser holds already, put there from a page that is not the app,
+    so nothing puts it back after a wipe. */
+async function seed(context: BrowserContext, entries: Record<string, string>) {
+  const p = await context.newPage()
+  await p.goto(`${base}/favicon.svg`)
+  await p.evaluate((e) => { for (const [k, v] of Object.entries(e)) localStorage.setItem(k, v) }, entries)
+  await p.close()
+}
+
+const storage = (page: Page) => page.evaluate(() => ({ ...localStorage }) as Record<string, string>)
+const pick = (all: Record<string, string>, keys: string[]) => Object.fromEntries(keys.map((k) => [k, all[k]]))
+
+async function openCoach(page: Page) {
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  await expect(page.locator('#coach-input')).toBeVisible()
+}
+
+/** Whether `phrase` ever reached the page, not only whether it is there at the end. */
+async function recordEver(page: Page, phrase: string) {
+  await page.addInitScript((p) => {
+    const seen: string[] = []
+    Object.assign(window, { fixuiEver: seen })
+    new MutationObserver(() => {
+      if (document.body?.textContent?.includes(p)) seen.push(p)
+    }).observe(document, { subtree: true, childList: true, characterData: true })
+  }, phrase)
+}
+const ever = (page: Page) => page.evaluate(() => (window as unknown as { fixuiEver: string[] }).fixuiEver)
+
+/** Load counts, once none has changed for `quietMs`. */
+async function whenStill(read: () => number[], quietMs = 4000, timeoutMs = 30_000): Promise<number[]> {
+  const start = Date.now()
+  let last = JSON.stringify(read())
+  let since = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 250))
+    const now = JSON.stringify(read())
+    if (now !== last) { last = now; since = Date.now() }
+    else if (Date.now() - since >= quietMs) return read()
+  }
+  throw new Error(`the tabs were still reloading after ${timeoutMs} ms: ${last}`)
+}
+
+test('signing out keeps what the browser holds, and the same person signing back in finds it all', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
+  const kept = [
+    'trail-train.person', 'coach-chat', 'units', 'bc.newRaceDraft',
+    `race.${MM.slug}.goal_h`, `race.${MM.slug}.raceday_hold`, `race.${MM.slug}.raceday_mi`,
+  ]
+  await seed(context, {
+    'trail-train.person': A, 'coach-chat': chat, units: 'imperial', 'bc.newRaceDraft': '{"notes":"fixui"}',
+    [`race.${MM.slug}.goal_h`]: '27', [`race.${MM.slug}.raceday_hold`]: '1', [`race.${MM.slug}.raceday_mi`]: '42.5',
+  })
+  await page.goto(`${base}/#/settings/athlete`)
+  const account = page.getByRole('region', { name: 'account' })
+  await expect(account).toContainText(A)
+  const before = pick(await storage(page), kept)
+  expect(Object.values(before)).not.toContain(undefined)
+
+  await account.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page).toHaveURL(`${base}/__gate/login`)
+  expect(pick(await storage(page), kept)).toEqual(before)
+
+  gate.person = A
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+  expect(pick(await storage(page), kept)).toEqual(before)
+})
+
+test('someone else signing in wipes the browser before anything shows, and the tab left open follows', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat, units: 'imperial', 'bc.newRaceDraft': '{"notes":"fixui"}' })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+
+  // a's session ends and b signs in on this browser, in a second tab, while
+  // the first is still open with a's coach thread on screen
+  gate.person = B
+  const reloaded = page.waitForEvent('load')
+  const second = await context.newPage()
+  await recordEver(second, PRIVATE)
+  await second.goto(`${base}/`)
+  await openCoach(second)
+  await reloaded
+  await openCoach(page)
+
+  expect(await ever(second)).toEqual([])
+  for (const tab of [page, second]) await expect(tab.getByText(PRIVATE)).toHaveCount(0)
+  const left = await storage(second)
+  expect(left['trail-train.person']).toBe(B)
+  expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
+  expect(Object.keys(left)).not.toContain('units')
+  expect(Object.keys(left)).not.toContain('bc.newRaceDraft')
+
+  // b, coming back to the second tab, finds none of a's thread
+  await second.reload()
+  await openCoach(second)
+  await expect(second.getByText(PRIVATE)).toHaveCount(0)
+})
+
+test('a gate that tells two tabs different people cannot have them reload each other for ever, and the tab left behind saves nothing', async ({ page, context }) => {
+  await standInGate(context, A)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  const second = await context.newPage()
+  await second.route('**/__gate/me', (route) => route.fulfill({ json: { email: B, owner: false, dailyAgentRuns: 10 } }))
+  const loads = [0, 0]
+  page.on('load', () => { loads[0]++ })
+  second.on('load', () => { loads[1]++ })
+
+  await page.goto(`${base}/`)
+  await expect(page.getByRole('tablist', { name: 'view' })).toBeVisible()
+  await second.goto(`${base}/`)
+  const still = await whenStill(() => [...loads])
+  expect(still[0], 'the tab left open did not reload for the person who signed in after it').toBeGreaterThanOrEqual(2)
+  for (const n of still) expect(n).toBeLessThanOrEqual(3)
+
+  // whichever tab was told someone other than the one now on record writes nothing
+  const onRecord = await second.evaluate(() => localStorage.getItem('trail-train.person'))
+  const behind = onRecord === B ? page : second
+  const wrote = await behind.evaluate(() => {
+    localStorage.setItem('fixui-stale', 'x')
+    return localStorage.getItem('fixui-stale')
+  })
+  expect(wrote).toBeNull()
+})
+
+test('a gate that cannot be reached wipes nothing, and a lost session goes to sign-in with everything kept', async ({ page, context }) => {
+  await standInGate(context, null)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await expect(page).toHaveURL(`${base}/__gate/login?next=%2F`)
+  expect(pick(await storage(page), ['trail-train.person', 'coach-chat'])).toEqual({ 'trail-train.person': A, 'coach-chat': chat })
+
+  // offline: the gate's own endpoint is out of reach, the app still opens on a's data
+  await page.route('**/__gate/me', (route) => route.abort('internetdisconnected'))
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+})
+
+test('someone else\'s stored data is wiped before it can be shown', async ({ page, context }) => {
+  await standInGate(context, B)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat, 'bc.newRaceDraft': '{"notes":"fixui"}' })
+  await recordEver(page, PRIVATE)
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  expect(await ever(page)).toEqual([])
+  const left = await storage(page)
+  expect(Object.keys(left)).not.toContain('bc.newRaceDraft')
+  expect(left['trail-train.person']).toBe(B)
+})
+
+test('with nobody on record, the owner keeps what is here and anyone else has it wiped', async ({ page, context }) => {
+  await standInGate(context, A, true)
+  await seed(context, { 'coach-chat': chat })
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+
+  const other = await context.browser()!.newContext()
+  try {
+    await standInGate(other, B)
+    await seed(other, { 'coach-chat': chat })
+    const fresh = await other.newPage()
+    await fresh.goto(`${base}/`)
+    await openCoach(fresh)
+    await expect(fresh.getByText(PRIVATE)).toHaveCount(0)
+  } finally {
+    await other.close()
+  }
+})
