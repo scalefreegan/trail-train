@@ -116,16 +116,75 @@ function responseHeaders(up, extraSetCookie) {
   return out
 }
 
+/** How long a backend has to accept the connection. On loopback that is
+ *  instant even for a stuck process (the kernel accepts for it), so running
+ *  out means something is badly wrong. */
+export const CONNECT_TIMEOUT_MS = 5000
+/** How long a backend has, once the request is all sent, to START its answer
+ *  (the status line and headers). Generous: a cold dependency optimization
+ *  holds a module request that long. Once the answer has started there is no
+ *  timeout at all — an SSE stream (a coach turn, an intake) is quiet for
+ *  minutes between events, and is the backend's to end. A backend that has
+ *  stopped answering altogether is the supervisor's liveness check's to find
+ *  (seconds, not this). */
+export const HEADERS_TIMEOUT_MS = 120_000
+
+/**
+ * Bound the wait for `upstream`'s answer to start: `connectMs` to connect,
+ * then `headersMs` from the request being sent to its response (or, for an
+ * upgrade, its 101). Calls `onTimeout` with the phase and destroys the
+ * request when either runs out; does nothing once the answer has started.
+ */
+function boundWait(upstream, { connectMs, headersMs, onTimeout }) {
+  let timer = null
+  let connected = false
+  let sent = false
+  let answered = false
+  const arm = (ms, phase) => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      onTimeout(phase)
+      upstream.destroy(Object.assign(new Error(`backend timeout (${phase})`), { code: 'UPSTREAM_TIMEOUT', phase }))
+    }, ms)
+  }
+  const done = () => { answered = true; clearTimeout(timer) }
+  // The answer's clock starts once the request is connected AND all sent (a
+  // big upload takes the time it takes), in whichever order those happen.
+  const progress = () => {
+    if (answered) return
+    if (!connected) return
+    if (sent) arm(headersMs, 'headers')
+    else clearTimeout(timer)
+  }
+  arm(connectMs, 'connect')
+  upstream.once('socket', (s) => {
+    const up = () => { connected = true; progress() }
+    // A pooled keep-alive socket is already connected.
+    if (s.connecting) s.once('connect', up)
+    else up()
+  })
+  upstream.once('finish', () => { sent = true; progress() })
+  upstream.once('response', done)
+  upstream.once('upgrade', done)
+  upstream.once('close', done)
+}
+
 /**
  * Forward one HTTP request to `target` and stream the answer back.
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  * @param {{port: number}} target
- * @param {{proto: string, extraSetCookie?: string[], onUnreachable: (err: Error) => void}} opts
+ * @param {{proto: string, extraSetCookie?: string[], onUnreachable: (err: Error) => void,
+ *   onTimeout?: (phase: 'connect'|'headers') => void, connectTimeoutMs?: number, headersTimeoutMs?: number}} opts
  *   `onUnreachable` answers the browser when the backend could not be reached
- *   before any response started (it crashed, or is restarting).
+ *   before any response started (it crashed, or is restarting); `onTimeout`
+ *   when it did not start answering in time (CONNECT_TIMEOUT_MS,
+ *   HEADERS_TIMEOUT_MS). Without `onTimeout`, `onUnreachable` answers that too.
  */
-export function proxyHttp(req, res, target, { proto, extraSetCookie, onUnreachable }) {
+export function proxyHttp(req, res, target, {
+  proto, extraSetCookie, onUnreachable, onTimeout,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS, headersTimeoutMs = HEADERS_TIMEOUT_MS,
+}) {
   if (framingProblem(req)) {
     // The rest of this connection cannot be trusted to line up either.
     res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', connection: 'close', 'cache-control': 'no-store' })
@@ -143,9 +202,12 @@ export function proxyHttp(req, res, target, { proto, extraSetCookie, onUnreachab
     up.pipe(res)
     up.on('error', () => res.destroy())
   })
+  let timedOut = null
+  boundWait(upstream, { connectMs: connectTimeoutMs, headersMs: headersTimeoutMs, onTimeout: (phase) => { timedOut = phase } })
   upstream.on('error', (err) => {
-    if (!res.headersSent) onUnreachable(err)
-    else res.destroy()
+    if (res.headersSent) res.destroy()
+    else if (timedOut && onTimeout) onTimeout(timedOut)
+    else onUnreachable(err)
   })
   // The browser went away (tab closed mid-SSE): stop the backend's side too,
   // so a long stream does not keep running for nobody.
@@ -163,7 +225,7 @@ export function refuseUpgrade(socket, status, reason) {
  * Tunnel a WebSocket upgrade to `target`: replay the handshake there, relay
  * its 101 (or its refusal) back, then splice the two sockets together.
  */
-export function proxyUpgrade(req, socket, head, target, { proto }) {
+export function proxyUpgrade(req, socket, head, target, { proto, connectTimeoutMs = CONNECT_TIMEOUT_MS, headersTimeoutMs = HEADERS_TIMEOUT_MS }) {
   if (framingProblem(req, { upgrade: true })) return refuseUpgrade(socket, 400, 'Bad Request')
   socket.setNoDelay(true)
   socket.setTimeout(0)
@@ -202,7 +264,11 @@ export function proxyUpgrade(req, socket, head, target, { proto }) {
     socket.write(lines + 'Connection: close\r\n\r\n')
     up.pipe(socket)
   })
-  upstream.on('error', () => refuseUpgrade(socket, 502, 'Bad Gateway'))
+  // Bounded until the backend answers the handshake; an open socket after
+  // that is idle as long as the page is.
+  let timedOut = false
+  boundWait(upstream, { connectMs: connectTimeoutMs, headersMs: headersTimeoutMs, onTimeout: () => { timedOut = true } })
+  upstream.on('error', () => (timedOut ? refuseUpgrade(socket, 504, 'Gateway Timeout') : refuseUpgrade(socket, 502, 'Bad Gateway')))
   socket.on('error', () => upstream.destroy())
   upstream.end()
 }

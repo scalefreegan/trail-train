@@ -509,6 +509,12 @@ export function createGate({
       // Max-Age so the two run out together.
       extraSetCookie: who.slid ? [sessionCookie(who.token, secure)] : undefined,
       onUnreachable: () => notStarted(req, res, b, who),
+      // Connected, but no answer started in time (proxy.mjs). A backend that
+      // has stopped answering altogether is the supervisor's to restart; this
+      // request has waited long enough either way.
+      onTimeout: () => (isNavigation(req)
+        ? sendText(res, 504, 'Your Trail Train did not answer in time. Reload the page to try again.')
+        : sendJson(res, 504, { code: 'backend_timeout', error: 'Your Trail Train did not answer in time. Try again in a moment.' })),
     })
   }
 
