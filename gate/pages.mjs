@@ -4,7 +4,10 @@
 // sign-in page in particular should load in one round trip before Google's
 // script does. Styling lives in public/gate.css and behaviour in
 // public/login.js, so the Content-Security-Policy can forbid inline script
-// and style outright.
+// and style outright. The one exception is the starting page's reload, a line
+// allowed by its hash: it must not depend on a second request.
+
+import { createHash } from 'node:crypto'
 
 /** Escape for HTML text and double-quoted attribute values. */
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -37,7 +40,7 @@ export const LOGIN_CSP = [
   "frame-ancestors 'none'",
 ].join('; ')
 
-/** Every other gate page: no script at all. */
+/** The other gate pages: no script at all. */
 export const PAGE_CSP = [
   "default-src 'none'",
   "style-src 'self' https://fonts.googleapis.com",
@@ -47,6 +50,13 @@ export const PAGE_CSP = [
   "base-uri 'none'",
   "frame-ancestors 'none'",
 ].join('; ')
+
+/* The starting page reloads itself from script, not <meta refresh>: a refresh
+ * to the current URL with a #fragment (#/race-day) is a same-document
+ * navigation to a browser, which then never asks again. location.reload()
+ * does, and keeps the fragment. */
+const RELOAD = 'setTimeout(function () { location.reload() }, 2000)'
+export const STARTING_CSP = `${PAGE_CSP}; script-src 'sha256-${createHash('sha256').update(RELOAD).digest('base64')}'`
 
 function shell({ title, body, script = '', head = '' }) {
   return `<!doctype html>
@@ -115,10 +125,12 @@ export function alreadyLinkedPage() {
 /**
  * Shown while the person's own app process boots; refreshes itself.
  * `problem` (the owner's page only, after a while) is the supervisor's last
- * error and the backend's log file.
- * @param {{slow?: boolean, problem?: {error: string|null, log: string|null} | null}} [o]
+ * error and the backend's log file. `url` is the request's path, for the
+ * no-script fallback (the server never sees a fragment; without script the
+ * app could not use one).
+ * @param {{url?: string, slow?: boolean, problem?: {error: string|null, log: string|null} | null}} [o]
  */
-export function startingPage({ slow = false, problem = null } = {}) {
+export function startingPage({ url = '/', slow = false, problem = null } = {}) {
   const why = problem
     ? `<div class="problem" role="status">
 <p>${problem.error
@@ -129,7 +141,8 @@ ${problem.log ? `<p>Its log: <code>${esc(problem.log)}</code></p>\n` : ''}</div>
     : ''
   return shell({
     title: 'Starting · Trail Train',
-    head: '<meta http-equiv="refresh" content="2">\n',
+    head: `<noscript><meta http-equiv="refresh" content="2;url=${esc(url)}"></noscript>\n`,
+    script: `<script>${RELOAD}</script>\n`,
     body: `<h1>Starting your app…</h1>
 <p class="lede">${slow
       ? 'This is taking longer than usual. The page keeps trying on its own.'

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { injectedGated } from "../account/useGate";
+import { terminalHints } from "../account/useGate";
 import { useActiveRace, useRefresh } from "../data";
 import { cacheGet, cachePut, slugKey } from "./offlineCache";
 import type { ClimbsSnapshot, Course, CrewBase, TrackerCheckpoint, TrackerResponse } from "./types";
@@ -276,7 +276,7 @@ export function usePhysiology() {
         // the server already applied its own defaults; this is belt-and-braces
         // against a hand-edited profile reaching the client half-validated
         if (!p || !isPhysNumber(p.body_kg) || !isPhysNumber(p.long_run_ref_mi)) {
-          const what = injectedGated() ? "your athlete settings have no usable body numbers" : "config/profile.json has no usable physiology";
+          const what = terminalHints() ? "config/profile.json has no usable physiology" : "your athlete settings have no usable body numbers";
           setError(`${what} — planning against ${DEFAULT_PHYSIOLOGY.body_kg} kg / ${DEFAULT_PHYSIOLOGY.long_run_ref_mi} mi defaults`);
           return;
         }

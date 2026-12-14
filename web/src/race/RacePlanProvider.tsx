@@ -1,5 +1,5 @@
 import { useBlockConfig, useActiveRace } from "../data";
-import { useGated } from "../account/useGate";
+import { useTerminalHints } from "../account/useGate";
 import { RacePlanContext, useRacePlanInstance } from "./useRacePlan";
 import { useRaceStateBeacon } from "./raceState";
 import type { RaceView } from "../data";
@@ -41,7 +41,7 @@ function RacePlanScope({ race, raceConfig, children }: {
 }
 
 function NoRace({ loading }: { loading: boolean }) {
-  const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
   return (
     <section>
       <div className="panel" style={{ padding: "26px 24px" }}>
@@ -49,9 +49,9 @@ function NoRace({ loading }: { loading: boolean }) {
         <div style={{ fontSize: 13, color: "var(--mist-dim)", lineHeight: 1.6, maxWidth: 560 }}>
           {loading
             ? "Reading the active race…"
-            : gated
-              ? "No race is active, so there is nothing to project. Pick one from the race menu to bring the planner, crew sheet and fuel plan back."
-              : "No race is active, so there is nothing to project. Point config/active-race.json at a race folder to bring the planner, crew sheet and fuel plan back."}
+            : hints
+              ? "No race is active, so there is nothing to project. Point config/active-race.json at a race folder to bring the planner, crew sheet and fuel plan back."
+              : "No race is active, so there is nothing to project. Pick one from the race menu to bring the planner, crew sheet and fuel plan back."}
         </div>
       </div>
     </section>

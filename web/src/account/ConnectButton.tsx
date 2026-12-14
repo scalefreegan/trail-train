@@ -7,14 +7,14 @@ export function ConnectService({ service }: { service: Service }) {
   const { data, failed } = useConnections(true);
   const name = SERVICE_NAME[service];
   const unavailable = data?.[service]?.available === false;
-  const owner = useMe(unavailable)?.owner === true;
+  const me = useMe(unavailable);
   if (!data && !failed) return <p className="settings-hint" style={{ marginTop: 10 }}>checking the connection…</p>;
   if (unavailable) {
     // the owner can fix it: the gate's page for it names the file to fill in
     return (
       <p className="settings-hint" style={{ marginTop: 10 }}>
-        Not available on this Trail Train yet — ask its owner.
-        {owner && <> <a href={connectUrl(service)} style={{ color: "var(--lamp)" }}>Set up {name}</a></>}
+        Not available on this Trail Train yet{me && !me.owner ? " — ask its owner" : ""}.
+        {me?.owner && <> <a href={connectUrl(service)} style={{ color: "var(--lamp)" }}>Set up {name}</a></>}
       </p>
     );
   }

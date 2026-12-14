@@ -146,8 +146,46 @@ test('the owner is sent to the gate page that says what is missing', async ({ pa
   await mockGate(page, { unavailable: ['oura'], owner: true, calls: [] })
   await page.goto(`${base}/#/settings/connections`)
   const oura = card(page, 'Oura ring')
-  await expect(oura).toContainText('Not available on this Trail Train yet — ask its owner.')
+  await expect(oura).toContainText('Not available on this Trail Train yet. Set up Oura')
+  await expect(oura).not.toContainText('ask its owner')
   await expect(oura.getByRole('link', { name: 'Set up Oura' })).toHaveAttribute('href', '/__gate/connect/oura')
+})
+
+test('the owner behind the gate keeps the commands and file names, beside the buttons', async ({ page }) => {
+  await mockGate(page, { owner: true, linked: { strava: true }, calls: [] })
+  await page.route('**/coach.json*', (route) => route.fulfill({ status: 404, json: {} }))
+  await page.goto(`${base}/#/settings/connections`)
+  const panel = page.getByRole('tabpanel')
+  const oura = card(page, 'Oura ring')
+  await expect(oura.getByRole('link', { name: 'Connect Oura' })).toBeVisible()
+  await expect(panel).toContainText('this machine')
+  // an unused source opens its steps by itself
+  await expect(oura).toContainText('npm run auth:oura')
+  const coach = card(page, 'Claude coach')
+  await expect(coach).toContainText('npm run coach')
+
+  await page.goto(`${base}/#/settings/athlete`)
+  await expect(page.getByRole('tabpanel')).toContainText('config/profile.json')
+  await page.goto(`${base}/#/settings/goals`)
+  await expect(page.getByRole('tabpanel')).toContainText('(config/goals.json)')
+
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  await expect(page.locator('aside')).toContainText('npm run coach')
+})
+
+test('a friend sees no file names in settings or the coach rail', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.route('**/coach.json*', (route) => route.fulfill({ status: 404, json: {} }))
+  for (const tab of ['athlete', 'goals', 'connections']) {
+    await page.goto(`${base}/#/settings/${tab}`)
+    await expect(page.getByRole('tabpanel')).toBeVisible()
+    await expect(page.getByRole('tabpanel')).not.toContainText(/config\/|npm run|claude -p/)
+  }
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /training/i }).click()
+  await expect(page.locator('aside')).toContainText('hit resync in the top bar')
+  await expect(page.locator('aside')).not.toContainText(/npm run|claude -p/)
 })
 
 test('the today view offers no steps for a provider that cannot be connected', async ({ page }) => {
