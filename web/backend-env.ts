@@ -282,29 +282,66 @@ export function ownerPathLabels(root: string, checkout: string, env: NodeJS.Proc
 
 const DATA_FILES = new Set(['/nutrition.json', '/course.json', '/crew-base.json'])
 
+/** A content type whose bytes are words. No type at all counts too: that is
+    what a bare `res.end('…error…')` sends. */
+const TEXT_TYPE = /^\s*(?:text\/|application\/(?:json|javascript|ecmascript|x-javascript|x-ndjson|xml)\b|[\w.-]+\/[\w.-]+\+(?:json|xml)\b)/i
+
 /** Run `scrub` over what this response says, if it is one that reports
-    something: /api/, a generated data file, or an error. The status and path
-    are read at write time, when both are final. */
+    something — /api/, a generated data file, or an error — and says it in
+    text. Anything else (a hero image) passes byte for byte. Status, path and
+    headers are read at write time, when they are final.
+
+    Scrubbing changes lengths, and only a one-shot `end(body)` knows the new
+    total: it gets a new Content-Length, while a body written in pieces loses
+    the header and goes out chunked. A path split across two pieces is not
+    found; the app writes each message whole. */
 export function scrubResponse(req: IncomingMessage, res: ServerResponse, scrub: ReturnType<typeof pathScrubber>): void {
   let route = '/'
   try { route = new URL(req.url ?? '/', 'http://x').pathname.toLowerCase() } catch { /* scrub errors only */ }
   const always = route.startsWith('/api/') || DATA_FILES.has(route)
+  // headers handed straight to writeHead() are not always readable back
+  let sentType: string | undefined
+  const reports = (status: number, type: unknown) =>
+    (always || status >= 400) && (!type || TEXT_TYPE.test(String(type)))
   const clean = (chunk: unknown): unknown => {
-    if (!always && res.statusCode < 400) return chunk
     if (typeof chunk === 'string') return scrub(chunk)
     if (!(chunk instanceof Uint8Array)) return chunk
     const before = Buffer.from(chunk).toString('latin1')
     const after = scrub(before, 'latin1')
     return after === before ? chunk : Buffer.from(after, 'latin1')
   }
+  // true while write()/end() run: the writeHead() they call themselves must
+  // keep the length end() just set
+  let writing = false
+  const methods = res as unknown as Record<string, (...args: unknown[]) => unknown>
+  const writeHead = methods.writeHead
+  methods.writeHead = function (status: unknown, ...rest: unknown[]) {
+    const headers = rest.find((a) => typeof a === 'object' && a !== null) as Record<string, unknown> | undefined
+    const named = (name: string) => Object.keys(headers ?? {}).find((k) => k.toLowerCase() === name)
+    const typeKey = named('content-type')
+    if (headers && typeKey) sentType = String(headers[typeKey])
+    // a writeHead() of the handler's own: the body follows in pieces
+    if (!writing && reports(Number(status), sentType ?? res.getHeader('content-type'))) {
+      res.removeHeader('content-length')
+      const lengthKey = named('content-length')
+      if (headers && lengthKey) delete headers[lengthKey]
+    }
+    return writeHead.call(res, status, ...rest)
+  }
   const wrap = (name: 'write' | 'end') => {
-    const original = res[name] as (...args: unknown[]) => unknown
-    ;(res as unknown as Record<string, unknown>)[name] = function (chunk: unknown, ...rest: unknown[]) {
-      const out = clean(chunk)
-      if (out !== chunk && !res.headersSent && res.getHeader('content-length') !== undefined) {
-        res.setHeader('content-length', Buffer.byteLength(out as string | Buffer))
+    const original = methods[name]
+    methods[name] = function (chunk: unknown, ...rest: unknown[]) {
+      let out = chunk
+      if (reports(res.statusCode, sentType ?? res.getHeader('content-type'))) {
+        out = clean(chunk)
+        if (!res.headersSent && res.getHeader('content-length') !== undefined) {
+          if (name === 'write') res.removeHeader('content-length')
+          else if (out !== chunk) res.setHeader('content-length', Buffer.byteLength(out as string | Buffer))
+        }
       }
-      return original.call(res, out, ...rest)
+      const outer = writing
+      writing = true
+      try { return original.call(res, out, ...rest) } finally { writing = outer }
     }
   }
   wrap('write')
