@@ -223,6 +223,28 @@ test("a friend's backend still serves the app and the friend's own snapshots", a
   assert.ok(page.body.includes("<script>window.__TRAIL_GATED__=true</script>"), "behind the gate, the page says so before any fetch");
 });
 
+test("a snapshot nobody has written yet is a 404, not the app's index.html", async () => {
+  // what fetch() sends; Vite's SPA fallback answers that with index.html
+  const asFetch = { headers: { accept: "*/*" } };
+  for (const [who, port, paths] of [
+    ["friend", friend.port, ["/oura.json", "/coach.json", `/state.json?t=${Date.now()}`, "/cross-train.json"]],
+    ["ungated", owner.port, ["/cross-train.json", "/pace-grade.json?t=1"]],
+  ]) {
+    for (const p of paths) {
+      const r = await raw(port, "GET", p, asFetch);
+      assert.equal(r.status, 404, `${who} ${p}: ${r.status} ${r.body.slice(0, 80)}`);
+      assert.doesNotMatch(r.body, /<div id="root">/, `${who} ${p}`);
+    }
+  }
+  // what is there is still served, and the race-folder routes still answer for themselves
+  assert.equal((await raw(friend.port, "GET", "/strava.json", asFetch)).status, 200);
+  assert.equal((await raw(owner.port, "GET", "/oura.json", asFetch)).status, 200);
+  const course = await raw(friend.port, "GET", "/course.json", asFetch);
+  assert.doesNotMatch(course.body, /has not been written yet|<div id="root">/, `/course.json: ${course.status} ${course.body.slice(0, 80)}`);
+  // and a page navigation is still the app
+  assert.equal((await raw(friend.port, "GET", "/", { headers: { accept: "text/html" } })).status, 200);
+});
+
 test("a friend's dependencies come from their own cache dir, and load", async () => {
   const cacheDir = friendCacheDir;
   const deadline = Date.now() + 45_000;

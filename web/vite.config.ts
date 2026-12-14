@@ -257,6 +257,36 @@ function gatedFlag(): Plugin {
   }
 }
 
+/* A snapshot the dashboard fetches (/strava.json, /oura.json, /coach.json,
+   /state.json, …) that has not been written yet is a 404. Without this, Vite's
+   SPA fallback answered it with index.html and a 200, and every loader
+   reached "not synced yet" through a JSON parse error instead of a status —
+   which is all a new person's backend ever answers before their first sync.
+   Only top-level *.json, and only what nothing else answered: registered
+   last, after the routes that serve /course.json, /crew-base.json and
+   /nutrition.json from the race folder. A file that is there is left to
+   Vite's static serving, as before. */
+function missingSnapshot404(): Plugin {
+  return {
+    name: 'trail-train-missing-snapshot-404',
+    apply: 'serve',
+    configureServer(server) {
+      const publicDir = server.config.publicDir
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') { next(); return }
+        const p = (req.url ?? '/').split(/[?#]/)[0]
+        if (!/^\/[^/\\]+\.json$/i.test(p)) { next(); return }
+        let name: string
+        try { name = decodeURIComponent(p.slice(1)) } catch { next(); return }
+        if (!publicDir || /[/\\\0]/.test(name) || fs.existsSync(path.join(publicDir, name))) { next(); return }
+        res.statusCode = 404
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ error: `${name} has not been written yet` }))
+      })
+    },
+  }
+}
+
 /* Where /api/race-intake/upload saves, and the only places a request may
    name a file for the server to copy (raceCreateApi, raceRefreshApi,
    raceIntakeApi). The owner's: os.tmpdir() as always, plus /tmp and the
@@ -779,6 +809,9 @@ const MAX_TURNS_SUBTYPE = 'error_max_turns'
 const RETRY_MIN_RUNWAY_MS = 60_000
 const RETRY_NUDGE = '\n\nIMPORTANT: a previous attempt at this exact question ran out of tool calls before answering. Do NOT open any files this time. Answer now, directly, from what you already know, and say plainly which data you could not consult.'
 
+/** The chat's answer before the first Strava sync (see chatApi). */
+const NO_TRAINING_YET = 'The coach needs your training first: connect Strava in Settings → Connections, then resync from the top bar.'
+
 function chatApi(): Plugin {
   const projectRoot = PROJECT_ROOT
   // PR #24 review round 3: every sibling POST route (raceCreateApi,
@@ -841,15 +874,29 @@ function chatApi(): Plugin {
         // (race paragraph, goals, history), not re-derived from the file.
         let factsPath = ''
         let facts: { pacing?: unknown }
+        let noTraining = ''
         try {
           facts = await import(path.join(projectRoot, 'scripts/facts.mjs'))
-            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }> }) => m.loadFactsFromRoot(projectRoot))
+            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }>; NO_TRAINING_SNAPSHOT: string }) => {
+              noTraining = m.NO_TRAINING_SNAPSHOT
+              return m.loadFactsFromRoot(projectRoot)
+            })
           // os.tmpdir() for the owner; under the root for a friend, whose run
           // may read nothing outside it (scripts/lib.mjs scratchDir)
           const { scratchDir } = await import(path.join(projectRoot, 'scripts/lib.mjs')) as { scratchDir: (root: string) => Promise<string> }
           factsPath = path.join(await scratchDir(projectRoot), `trail-chat-${Date.now()}.json`)
           fs.writeFileSync(factsPath, JSON.stringify(facts, null, 2))
         } catch (e) {
+          // Nothing synced yet (a new person, before their first resync): not
+          // a failure, and nothing for the coach to read. Said in a sentence
+          // the chat shows as its answer, no run spent — and no terminal
+          // command, which a person behind the gate cannot type.
+          if (noTraining && (e as { code?: unknown }).code === noTraining) {
+            res.statusCode = 409
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ code: 'no_training', error: NO_TRAINING_YET }))
+            return
+          }
           res.statusCode = 500
           res.end(`facts error: ${(e as Error).message}`)
           return
@@ -3807,10 +3854,12 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
+  // missingSnapshot404 is last on purpose: a root-level *.json nobody above
+  // answered, and that is not in publicDir, is a 404 (see its note).
   // backendToken guards the HTTP server itself (see its note); friendStaticGuard
   // is the first middleware: on a friend's backend it has to see every request
   // before any other plugin's or Vite's own (see its note).
-  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi(), missingSnapshot404()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a

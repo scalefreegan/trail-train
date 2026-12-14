@@ -24,7 +24,7 @@
 // "this is what I am training for".
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useGated } from "../account/useGate";
+import { useGated, useMe } from "../account/useGate";
 import { createPortal } from "react-dom";
 import { useRefresh } from "../data";
 import { THEME_PRESET_NAMES } from "../themes/presets";
@@ -168,6 +168,9 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   onClose: () => void;
 }) {
   const gated = useGated() === true;
+  // A friend's intake has no web tools (web/backend-env.ts agentSpawn): it
+  // reads only what the fetch step brings down, and the copy says so.
+  const friend = useMe(gated)?.owner === false;
   const { reload } = useRefresh();
   const [slug, setSlug] = useState<string | null>(openAt);
   const [screen, setScreen] = useState<"form" | "review">(openAt ? "review" : "form");
@@ -458,12 +461,16 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
                   <Hint style={{ marginTop: 0, marginBottom: 4 }}>race site (required)</Hint>
                   <input
                     style={{ ...inputStyle, width: "100%" }}
-                    placeholder="https://www.sanjuansoftie.com/"
+                    placeholder="https://your-race.example/"
                     value={siteUrl}
                     autoFocus
                     onChange={(e) => setSiteUrl(e.target.value)}
                   />
-                  <Hint>the intake follows this page's own links to the runner's manual, the GPX, results and tracking</Hint>
+                  <Hint>
+                    {friend
+                      ? "the intake fetches this page and the files it links to directly (the runner's manual, the GPX, results, tracking) and reads only those: it cannot search the web or open further pages. Add any other page as an extra URL, or upload it. A GPX you upload becomes the course."
+                      : "the intake follows this page's own links to the runner's manual, the GPX, results and tracking"}
+                  </Hint>
                 </label>
                 <label style={{ display: "block", marginTop: 14 }}>
                   <Hint style={{ marginTop: 0, marginBottom: 4 }}>extra URLs</Hint>

@@ -22,7 +22,8 @@ export type StepStatus = "pending" | "running" | "done" | "error";
 export type RefreshCtx = {
   key: number;
   syncing: boolean;
-  lastSync: number;
+  /** when this page's last resync finished; null until one has */
+  lastSync: number | null;
   status: Partial<Record<RefreshStep, StepStatus>>;
   currentStep: RefreshStep | null;
   lastLog: string;
@@ -41,7 +42,7 @@ export type RefreshCtx = {
   reload: () => void;
 };
 export const RefreshContext = createContext<RefreshCtx>({
-  key: 0, syncing: false, lastSync: 0,
+  key: 0, syncing: false, lastSync: null,
   status: {}, currentStep: null, lastLog: "", allowanceNote: null,
   refresh: () => {}, reload: () => {},
 });

@@ -17,6 +17,12 @@
   var clientId = box.dataset.clientId
   var nonce = box.dataset.nonce
   var next = box.dataset.next || '/'
+  // A browser never sends the #fragment, so a signed-out visit to
+  // /#/settings/connections reached the gate as "/", and `next` says "/". The
+  // fragment is still on this page's own address (a redirect keeps it), so
+  // it goes back on here. The gate checks the result like any other `next`
+  // (gate/http-util.mjs safeNext): a path on this site, or "/".
+  if (window.location.hash && next.indexOf('#') < 0) next += window.location.hash
 
   function say(msg) {
     status.textContent = msg || ''

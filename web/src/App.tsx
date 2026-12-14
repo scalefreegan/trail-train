@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useGated } from "./account/useGate";
+import { checkSession } from "./account/signedOut";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useRefresh, REFRESH_STEPS,
@@ -9,7 +10,7 @@ import {
   useOura, type OuraDay,
   useGoogleCal, usePersistentState, useAgentReadout,
   useBlockConfig,
-  computeCoachFacts, type CoachFacts, type Flag,
+  computeCoachFacts, type CoachFacts, type Flag, type WeekTarget,
   type Activity, type AgentReadout, type PlanBlock, type GCalEvent,
   daysUntil, isPast, relativeAgo, fmtDuration, isStale,
   useMeasuredWidth,
@@ -1326,13 +1327,19 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   onSettings: boolean;
 }) {
   const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote } = useRefresh();
-  const { fetchedAt, currentWeek } = useStrava();
-  const { race, viewing, totalWeeks } = useBlockConfig();
+  const { fetchedAt, currentWeek, loading: stravaLoading } = useStrava();
+  const { race, viewing, totalWeeks, mode } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
   // folder on screen a tune-up, and does it carry a nutrition.json?
   const { activeRace } = useActiveRace();
   const views = appViews(race, fuelViewHidden(activeRace));
+  // the snapshot's own time, else this page's last resync; neither (a new
+  // person before their first sync) is said as such, never made up
   const stamp = fetchedAt ? fetchedAt.getTime() : lastSync;
+  const syncLabel = stamp != null ? `synced ${relativeAgo(stamp)}` : stravaLoading ? "" : "not synced yet";
+  // A race's block has its own calendar; the rolling window's "week 12 / 12"
+  // only means something once there are runs in it.
+  const showBlockWeek = mode === "race" || fetchedAt != null;
   // null in generic mode — every countdown below is gated on it, not faked —
   // and null while browsing, where "race in -371 days" is both useless and a
   // claim that this race is the one being trained for.
@@ -1467,7 +1474,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
 
         {/* mid stats */}
         <div className="commandbar-mid">
-          <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />
+          {showBlockWeek && <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />}
           {race && dleft != null && (
             racePast ? (
               <BarStat label="race day" value="has passed" />
@@ -1492,7 +1499,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
           >
             {syncing
               ? (currentStep ? `${currentStep}… ${lastLog || ""}` : "starting…")
-              : `synced ${relativeAgo(stamp)}`}
+              : syncLabel}
           </span>
           {!syncing && failedSteps.length > 0 && (
             <span
@@ -3095,13 +3102,18 @@ function LogTable() {
 /*  Agent rail — readout + flags + chat, always at your side           */
 /* ------------------------------------------------------------------ */
 
+const NO_TARGETS: WeekTarget[] = [];
+
 function useFacts(): CoachFacts {
-  const { activities, weekly, currentWeek } = useStrava();
+  const { activities, weekly, currentWeek, fetchedAt } = useStrava();
   const { days: ouraDays } = useOura();
   const { targets } = useBlockConfig();
+  // Before the first Strava sync there is nothing to hold the plan against:
+  // zero runs nobody has pulled are not "100% behind plan".
+  const held = fetchedAt ? targets : NO_TARGETS;
   return useMemo(
-    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, targets),
-    [activities, ouraDays, weekly, currentWeek, targets],
+    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, held),
+    [activities, ouraDays, weekly, currentWeek, held],
   );
 }
 
@@ -3148,6 +3160,8 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
   // (PRD-v2 §6). Free here: useActiveRace shares one in-flight request per
   // refresh key, and the rail is already mounted beside the views that use it.
   const { mode: raceMode, viewing: onScreenSlug, activeRace } = useActiveRace();
+  // null until known: treated as gated, so no server text shows before then
+  const gated = useGated() !== false;
   const [readoutOpen, setReadoutOpen] = useState(true);
 
   /* chat state */
@@ -3211,6 +3225,24 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
           ...(raceState ? { race_state: raceState } : {}),
         }),
       });
+      // Refused before any stream opened (nothing synced yet, a bad request,
+      // a server fault): said in the thread, never a question left hanging.
+      // A sentence the server wrote for the athlete ({error}) as it is; other
+      // text only off the gate, where whoever reads it runs the server.
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        let said: string | null = null;
+        try {
+          const body = JSON.parse(text) as { error?: unknown };
+          if (typeof body?.error === "string") said = body.error;
+        } catch { /* plain text */ }
+        const fallback = `the coach could not answer (HTTP ${res.status}) — try again in a moment`;
+        setMessages((prev) => [...prev, {
+          id: `e-${Date.now()}`, role: "assistant", meta: { error: true },
+          content: said ?? (gated || !text.trim() ? fallback : `${fallback}: ${text.trim().slice(0, 300)}`),
+        }]);
+        return;
+      }
       if (!res.body) throw new Error("no body");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -3255,6 +3287,8 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       }
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
+        // a stream the gate cut (the session ended under it) is a sign-in
+        checkSession();
         setMessages((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", content: `network error: ${(e as Error).message}`, meta: { error: true } }]);
       }
     } finally {
@@ -3262,7 +3296,7 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       setStatusLine("");
       abortRef.current = null;
     }
-  }, [messages, pending, system, raceMode, onScreenSlug, activeRace]);
+  }, [messages, pending, system, raceMode, onScreenSlug, activeRace, gated]);
 
   const cancel = () => {
     abortRef.current?.abort();

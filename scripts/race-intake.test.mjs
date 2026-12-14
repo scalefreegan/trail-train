@@ -612,6 +612,27 @@ test("runIntake writes race.unresolved onto the file — the field its own consu
   assert.deepEqual(onDisk.unresolved, unresolved);
 });
 
+test("runIntake: an uploaded GPX becomes the race's course.gpx, where stage 2 looks for it", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-gpx-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const gpx = `<?xml version="1.0"?><gpx version="1.1" creator="t"><trk><trkseg>
+<trkpt lat="35.1" lon="-106.6"><ele>1600</ele></trkpt><trkpt lat="35.11" lon="-106.61"><ele>1650</ele></trkpt>
+</trkseg></trk></gpx>`;
+  const upload = path.join(tmp, "picked", "my-course.gpx");
+  await fs.mkdir(path.dirname(upload), { recursive: true });
+  await fs.writeFile(upload, gpx);
+  const draft = await loadDraft();
+
+  const { race, dir } = await runIntake({
+    root: tmp, siteUrl: DEAD_SITE, year: 2027, runAgent: cannedAgent(draft),
+    uploads: [{ name: "my-course.gpx", path: upload }],
+  });
+
+  assert.equal(await fs.readFile(path.join(dir, "course.gpx"), "utf8"), gpx);
+  assert.equal(await fs.readFile(upload, "utf8"), gpx, "the upload itself is left where it was");
+  assert.equal(dir, path.join(tmp, "races", race.slug));
+});
+
 test("runIntake: a late slug collision (post-agent) is parked through the abort net, not deleted", async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-"));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));

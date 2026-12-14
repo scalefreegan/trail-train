@@ -13,6 +13,7 @@ import {
   useBlockConfig,
 } from "./data";
 import { ALLOWANCE_USED_UP } from "./account/gateContract";
+import { checkSession } from "./account/signedOut";
 import { cacheGet, cachePutBounded } from "./race/offlineCache";
 
 /* ------------------------------------------------------------------ */
@@ -31,7 +32,9 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const { system } = useUnits();
   const [key, setKey] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const [lastSync, setLastSync] = useState(() => Date.now() - 12 * 60 * 1000);
+  // null until a resync on this page finishes: the top bar's "synced …" is
+  // the Strava snapshot's own time, and with no snapshot it must not invent one
+  const [lastSync, setLastSync] = useState<number | null>(null);
   const [status, setStatus] = useState<Partial<Record<RefreshStep, StepStatus>>>({});
   const [currentStep, setCurrentStep] = useState<RefreshStep | null>(null);
   const [lastLog, setLastLog] = useState("");
@@ -102,6 +105,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (e) {
       setLastLog(`error: ${(e as Error).message}`);
+      // a stream the gate cut (the session ended under it) is a sign-in
+      checkSession();
     } finally {
       // bump key so subscribers refetch /strava.json etc
       setKey((k) => k + 1);
@@ -434,8 +439,15 @@ export function StateProvider({ children }: { children: React.ReactNode }) {
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     fetch(`/state.json?t=${Date.now()}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`))))
-      .then((d) => { setData(d); setMissing(false); })
+      .then((r) => {
+        // not written yet (a new person's root): missing, which is no failure
+        if (r.status === 404) return null;
+        return r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`));
+      })
+      .then((d) => {
+        if (d === null) { setMissing(true); return; }
+        setData(d); setMissing(false);
+      })
       .catch((e) => {
         console.warn(`[state] /state.json fetch failed: ${(e as Error).message}`);
         setMissing(true);

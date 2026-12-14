@@ -71,12 +71,16 @@ const WHY: Record<string, (name: string) => string> = {
   save_failed: () => "the sign-in worked but could not be saved. Try again, and tell the owner if it repeats.",
 };
 
-/** The sentence the service's card shows for a finished connect. */
-export function connectMessage(r: ConnectResult): string {
+/** The sentence the service's card shows for a finished connect.
+    `stillLinked`: the gate still has a link for the service, so a failure was
+    a reconnect that did not take, and the link from before still works. */
+export function connectMessage(r: ConnectResult, stillLinked = false): string {
   const name = SERVICE_NAME[r.service];
   if (r.ok) return `${name} is connected. Resync from the top bar to pull your data.`;
   const why = r.reason && Object.hasOwn(WHY, r.reason) ? WHY[r.reason](name) : "something went wrong. Try again.";
-  return `${name} was not connected: ${why}`;
+  return stillLinked
+    ? `${name} was not reconnected: ${why} Your existing link still works.`
+    : `${name} was not connected: ${why}`;
 }
 
 /** "owner", or what a day allows. */
