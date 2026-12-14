@@ -292,3 +292,57 @@ for (const owner of [true, false]) {
     }
   })
 }
+
+test('a new friend\'s today points at connecting Strava, the first step, not at a resync that would fail', async ({ page }) => {
+  await mockGate(page, { calls: [] })
+  await page.route('**/strava.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.route('**/coach.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /today/i }).click()
+  const lede = page.locator('.today-lede')
+  await expect(lede).toContainText('Connect Strava first, so the coach has your runs to read')
+  await expect(lede).not.toContainText('Resync to have the coach read your training')
+  await lede.getByRole('link', { name: 'Settings → Connections → Strava' }).click()
+  await expect(page).toHaveURL(`${base}/#/settings/connections/strava`)
+  await expect(card(page, 'Strava').getByRole('link', { name: 'Connect Strava' })).toBeVisible()
+})
+
+test('a friend who has linked Strava but not resynced is told to resync, not to connect', async ({ page }) => {
+  await mockGate(page, { linked: { strava: true }, calls: [] })
+  await page.route('**/strava.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.route('**/coach.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /today/i }).click()
+  const lede = page.locator('.today-lede')
+  await expect(lede).toContainText('Strava is linked, with nothing pulled in yet. Resync to bring your runs in')
+  await expect(lede).not.toContainText('Connect Strava first')
+})
+
+test('today says a calendar linked at the gate but not yet pulled is linked, as its settings card does', async ({ page }) => {
+  await mockGate(page, { linked: { google: true }, calls: [] })
+  await page.route('**/google-cal.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto(`${base}/`)
+  await page.getByRole('tablist', { name: 'view' }).getByRole('tab', { name: /today/i }).click()
+  const notice = page.getByRole('group', { name: 'calendar connection' })
+  await expect(notice).toContainText('Google Calendar is linked, with nothing pulled in yet. Resync to bring it in.')
+  await expect(notice).toContainText('Not synced yet')
+  await expect(notice).not.toContainText('No calendar is connected')
+  await expect(notice.getByRole('button', { name: 'Resync now' })).toBeVisible()
+})
+
+test('a reconnect that did not take, on a link that is not syncing, does not say the link still works', async ({ page }) => {
+  await mockGate(page, { linked: { google: true }, calls: [] })
+  await page.route('**/google-cal.json*', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto(`${base}/?connect_error=google&reason=denied#/settings/connections/google`)
+  await expect(card(page, 'Google Calendar').getByRole('alert'))
+    .toHaveText('Google Calendar was not reconnected: access was declined. The link from before is still on file.')
+})
+
+test('a resync the server refuses outright says why in the top bar', async ({ page }) => {
+  const why = 'Your Trail Train storage is full (1.0 GB of 1.0 GB). Ask the owner.'
+  await mockGate(page, { calls: [] })
+  await page.route('**/api/refresh', (route) => route.fulfill({ status: 507, json: { error: why } }))
+  await page.goto(`${base}/#/settings/connections`)
+  await page.getByRole('button', { name: /resync/ }).click()
+  await expect(page.getByText(`· resync refused: ${why}`)).toBeVisible()
+})
