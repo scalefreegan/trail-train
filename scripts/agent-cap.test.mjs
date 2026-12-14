@@ -250,7 +250,12 @@ test("a live holder is waited for, not broken", async () => {
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(done, false, "the claim must wait while a live claimer holds the lock");
       await fs.stat(owner); // and must leave that claimer's lock alone
-      await fs.rm(usageLockPath(root), { recursive: true }); // the holder releases
+      // The holder releases as withLock does: its own file, then the
+      // directory only if it is still empty. (A recursive rm here raced the
+      // waiting claim: it could take the lock between rm's unlink and its
+      // rmdir, which then failed ENOTEMPTY under load.)
+      await fs.unlink(owner);
+      await fs.rmdir(usageLockPath(root)).catch((e) => { if (!["ENOENT", "ENOTEMPTY"].includes(e.code)) throw e; });
       assert.equal((await claim).count, 1);
     });
   });
