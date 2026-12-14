@@ -110,7 +110,7 @@ async function withSecretsHome(dir, fn) {
   }
 }
 
-test('Connect sends the browser to each provider with its own scopes, a fresh state, and a callback on the origin in use', async (t) => {
+test('Connect sends the browser to each provider with its own scopes, a fresh state, and the callback the owner registered with it', async (t) => {
   const { g } = await gateWithApps(t)
   const { session } = await g.signIn()
 
@@ -130,7 +130,9 @@ test('Connect sends the browser to each provider with its own scopes, a fresh st
   assert.equal(oura.origin + oura.pathname, 'https://cloud.ouraring.com/oauth/authorize')
   assert.deepEqual(Object.fromEntries(oura.searchParams), {
     client_id: 'oura-app-id',
-    redirect_uri: `${g.local}/__gate/connect/oura/callback`,
+    // The tailnet one, whichever origin Connect was pressed on: Oura (like
+    // Google) only sends people back to a registered URI.
+    redirect_uri: `${TAILNET}/__gate/connect/oura/callback`,
     response_type: 'code',
     scope: 'daily heartrate tag personal',
     state: oura.searchParams.get('state'),
@@ -144,14 +146,19 @@ test('Connect sends the browser to each provider with its own scopes, a fresh st
   assert.equal(gp.prompt, 'consent')
   assert.equal(gp.code_challenge_method, 'S256')
   assert.match(gp.code_challenge, /^[A-Za-z0-9_-]{43}$/)
-  assert.equal(gp.redirect_uri, `${g.local}/__gate/connect/google/callback`)
+  assert.equal(gp.redirect_uri, `${TAILNET}/__gate/connect/google/callback`)
 
   for (const u of [strava, oura, google]) assert.ok(!u.href.includes('secret'), 'no client secret ever goes to the browser')
   assert.notEqual(strava.searchParams.get('state'), oura.searchParams.get('state'))
   assert.notEqual((await begin(g, session, 'strava')).searchParams.get('state'), strava.searchParams.get('state'), 'a new state per press')
 
-  const viaTailnet = await begin(g, session, 'google', { host: new URL(TAILNET).host })
-  assert.equal(viaTailnet.searchParams.get('redirect_uri'), `${TAILNET}/__gate/connect/google/callback`, 'the origin the person is using, from gate.json')
+  // Strava takes a localhost callback unregistered, so the owner at the Mac
+  // stays on localhost for it (above); from the tailnet, everything is the
+  // tailnet's.
+  for (const svc of ['strava', 'oura', 'google']) {
+    const viaTailnet = await begin(g, session, svc, { host: new URL(TAILNET).host })
+    assert.equal(viaTailnet.searchParams.get('redirect_uri'), `${TAILNET}/__gate/connect/${svc}/callback`, svc)
+  }
 })
 
 test('a friend connects all three: tokens land in their own secrets home, 600, in the scripts\' shapes', async (t) => {
@@ -176,7 +183,7 @@ test('a friend connects all three: tokens land in their own secrets home, 600, i
     assert.equal(body.code, `${svc}-code`)
     assert.equal(body.client_id, APPS[svc].clientId)
     assert.equal(body.client_secret, APPS[svc].clientSecret)
-    assert.equal(body.redirect_uri, `${g.local}/__gate/connect/${svc}/callback`, 'the same redirect_uri as the authorize step')
+    assert.equal(body.redirect_uri, `${svc === 'strava' ? g.local : TAILNET}/__gate/connect/${svc}/callback`, 'the same redirect_uri as the authorize step')
   }
   const verifier = net.calls[2].body.get('code_verifier')
   assert.equal(crypto.createHash('sha256').update(verifier).digest('base64url'), gg.auth.searchParams.get('code_challenge'), 'PKCE: the verifier matches the challenge')
@@ -557,4 +564,95 @@ test('a friend\'s secrets home cannot be pointed elsewhere: a linked folder is r
   assert.equal(fs.lstatSync(mine).isSymbolicLink(), false)
   assert.deepEqual(readJson(mine), { ...APPS.strava, accessToken: 'strava-access-1', refreshToken: 'strava-refresh-1', expiresAt: 1900000000 })
   assert.equal(fs.readFileSync(ownerStrava, 'utf8'), before)
+})
+
+test('the owner at the Mac (localhost) connects Google and Oura through the one registered tailnet callback, and lands back on localhost', async (t) => {
+  const { g, net } = await gateWithApps(t)
+  const { session } = await g.signIn()
+  const tailnetHost = new URL(TAILNET).host
+  for (const svc of ['google', 'oura']) {
+    const auth = await begin(g, session, svc)
+    const redirectUri = `${TAILNET}/__gate/connect/${svc}/callback`
+    assert.equal(auth.searchParams.get('redirect_uri'), redirectUri)
+    const params = { code: `${svc}-code`, state: auth.searchParams.get('state') }
+
+    // The provider sends the browser to the tailnet origin, where it holds
+    // no session (cookies are per origin): sent back to localhost, the query
+    // intact, and nothing used up or exchanged yet.
+    const calls = net.calls.length
+    const bounce = await land(g, undefined, svc, params, { host: tailnetHost, cookie: undefined })
+    assert.equal(bounce.status, 303)
+    assert.equal(bounce.headers.location, `${g.local}/__gate/connect/${svc}/callback?${new URLSearchParams(params)}`)
+    assert.equal(bounce.headers['set-cookie'], undefined)
+    assert.equal(net.calls.length, calls)
+    assert.equal(g.connector._pending.size, 1, 'the flow is still there to finish')
+
+    // Back on localhost, with the session that pressed Connect: finished as
+    // a same-origin flow, exchanged under the redirect_uri Google was sent.
+    const done = await g.call({ path: new URL(bounce.headers.location).pathname + new URL(bounce.headers.location).search, headers: { ...NAV, cookie: `tt_session=${session}` } })
+    assert.equal(done.status, 303)
+    assert.equal(done.headers.location, connected(svc), 'a relative landing: the settings page on localhost')
+    assert.equal(net.calls.at(-1).body.get('redirect_uri'), redirectUri)
+    assert.equal(g.connector._pending.size, 0)
+  }
+  assert.equal(readJson(g.ownerHome, '.config', 'google', 'tokens.json').refreshToken, 'google-refresh-1')
+  assert.equal(readJson(g.ownerHome, '.config', 'oura', 'config.json').refreshToken, 'oura-refresh-1')
+
+  // Cancel on Google's page comes back the same way, and says so on localhost.
+  const auth = await begin(g, session, 'google')
+  const denied = { error: 'access_denied', state: auth.searchParams.get('state') }
+  const bounce = await land(g, undefined, 'google', denied, { host: tailnetHost, cookie: undefined })
+  assert.equal(bounce.headers.location, `${g.local}/__gate/connect/google/callback?${new URLSearchParams(denied)}`)
+  assert.equal((await land(g, session, 'google', denied)).headers.location, failed('google', 'denied'))
+})
+
+test('the hop between origins carries nothing a session check would not: unknown states, a removed origin, and someone else\'s flow are not bounced', async (t) => {
+  const { g, net } = await gateWithApps(t)
+  const { session } = await g.signIn()
+  const tailnetHost = new URL(TAILNET).host
+  const loginOnTailnet = (r) => assert.match(r.headers.location ?? '', /^\/__gate\/login\?next=/, `${r.status} ${r.headers.location}`)
+
+  // No flow has that state: no bounce, just the tailnet's own "sign in".
+  loginOnTailnet(await land(g, undefined, 'google', { code: 'c', state: 'x'.repeat(43) }, { host: tailnetHost, cookie: undefined }))
+  loginOnTailnet(await land(g, undefined, 'google', { code: 'c' }, { host: tailnetHost, cookie: undefined }))
+  // A live state, but for another service: not that flow.
+  const auth = await begin(g, session, 'google')
+  const state = auth.searchParams.get('state')
+  loginOnTailnet(await land(g, undefined, 'oura', { code: 'c', state }, { host: tailnetHost, cookie: undefined }))
+
+  // The friend, on the tailnet itself, carries the owner's state: the flow's
+  // origin is localhost, so the browser is sent there — and there, without
+  // the owner's session, the callback consumes the friend's nothing and
+  // exchanges nothing.
+  const { session: friend } = await g.signIn({ email: FRIEND, sub: 'friend-sub' }, { headers: { host: tailnetHost, origin: TAILNET } })
+  const viaFriend = await land(g, friend, 'google', { code: 'stolen', state }, { host: tailnetHost })
+  assert.equal(viaFriend.headers.location, `${g.local}/__gate/connect/google/callback?${new URLSearchParams({ code: 'stolen', state })}`)
+  const atLocal = await land(g, friend, 'google', { code: 'stolen', state })
+  assert.equal(atLocal.headers.location, failed('google', 'expired'))
+  assert.equal(net.calls.length, 0, 'nothing exchanged')
+  assert.equal(g.connector._pending.size, 1, 'and the owner\'s flow is untouched')
+
+  // localhost taken out of gate.json between Connect and the callback: the
+  // browser is not sent to an origin the gate no longer answers on.
+  g.rewriteConfig({ origins: [TAILNET] })
+  loginOnTailnet(await land(g, undefined, 'google', { code: 'c', state }, { host: tailnetHost, cookie: undefined }))
+})
+
+test('gate.json connectOrigin picks the callback origin, for every provider or per provider; the flow still finishes where it began', async (t) => {
+  const net = providers()
+  const g2 = await startGate(t, { fetch: net.fetch })
+  ownerApps(g2)
+  g2.rewriteConfig({ connectOrigin: { google: g2.local } })
+  const { session } = await g2.signIn({}, { headers: { host: new URL(TAILNET).host, origin: TAILNET } })
+  const viaTailnet = (svc) => begin(g2, session, svc, { host: new URL(TAILNET).host })
+  const auth = await viaTailnet('google')
+  assert.equal(auth.searchParams.get('redirect_uri'), `${g2.local}/__gate/connect/google/callback`, 'as configured')
+  assert.equal((await viaTailnet('oura')).searchParams.get('redirect_uri'), `${TAILNET}/__gate/connect/oura/callback`, 'the default for the rest')
+  const params = { code: 'google-code', state: auth.searchParams.get('state') }
+  const bounce = await land(g2, undefined, 'google', params, { cookie: undefined })
+  assert.equal(bounce.headers.location, `${TAILNET}/__gate/connect/google/callback?${new URLSearchParams(params)}`, 'back to the tailnet, where Connect was pressed')
+
+  g2.rewriteConfig({ connectOrigin: TAILNET })
+  const { session: atMac } = await g2.signIn()
+  assert.equal((await begin(g2, atMac, 'strava')).searchParams.get('redirect_uri'), `${TAILNET}/__gate/connect/strava/callback`, 'a string is every provider\'s, Strava\'s too')
 })

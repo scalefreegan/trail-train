@@ -16,11 +16,11 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { accessFor, normEmail, originForHost } from './config.mjs'
+import { accessFor, connectOriginFor, normEmail, originForHost } from './config.mjs'
 import { PROVIDERS, createConnector } from './connect.mjs'
 import { SignInError, createNonces } from './google.mjs'
 import {
-  NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, parseCookies,
+  NONCE_COOKIE, SESSION_COOKIE, clientKey, createThrottle, isNavigation, originAllowed, originFormTarget, parseCookies,
   readBody, redirect, safeNext, seeOther, sendHtml, sendJson, sendText, serializeCookie,
 } from './http-util.mjs'
 import { LOGIN_CSP, PAGE_CSP, STARTING_CSP, alreadyLinkedPage, connectUnavailablePage, loginPage, notInvitedPage, startingPage } from './pages.mjs'
@@ -36,6 +36,10 @@ const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 export const OWNER_KEY = 'owner'
 /** How long a backend may be "starting" before the owner's page says why. */
 const SAY_WHY_AFTER_MS = 10_000
+/** How many open sign-in pages in one browser can each still sign in. */
+const MAX_LOGIN_PAGES = 8
+/** backendWithin's answer when the wait for a backend's setup ran out. */
+const STILL_SETTING_UP = Symbol('still setting up')
 
 const STATIC = {
   '/__gate/login.js': { file: path.join(GATE_DIR, 'public', 'login.js'), type: 'text/javascript; charset=utf-8' },
@@ -77,7 +81,8 @@ export function createGate({
   crewShell = null,
 }) {
   let crewShellPath = null
-  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {})
+  let crewShellSettled = false
+  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {}).finally(() => { crewShellSettled = true })
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
   const NONCE_TTL_S = Math.round(nonces.ttlMs / 1000)
 
@@ -87,9 +92,19 @@ export function createGate({
   const clearSession = (secure) => serializeCookie(SESSION_COOKIE, '', { maxAgeS: 0, sameSite: 'Lax', secure })
   // The nonce only travels to the gate's own sign-in POST, so it can be
   // Strict and scoped to /__gate.
-  const nonceCookie = (nonce, secure) =>
-    serializeCookie(NONCE_COOKIE, nonce, { path: '/__gate', maxAgeS: NONCE_TTL_S, sameSite: 'Strict', secure })
-  const clearNonce = (secure) => serializeCookie(NONCE_COOKIE, '', { path: '/__gate', maxAgeS: 0, sameSite: 'Strict', secure })
+  //
+  // One browser can have several sign-in pages open at once — a session that
+  // ends sends every open app tab there — and each must be able to sign in,
+  // not only the one loaded last. So the cookie holds the nonces of the last
+  // few pages this browser loaded, newest first, dot-separated: any of them
+  // matches. Each is still signed, checked against the token and spent once
+  // (google.mjs); the list only stops one page's load from voiding another's.
+  const nonceCookie = (held, secure) => (held.length
+    ? serializeCookie(NONCE_COOKIE, held.join('.'), { path: '/__gate', maxAgeS: NONCE_TTL_S, sameSite: 'Strict', secure })
+    : serializeCookie(NONCE_COOKIE, '', { path: '/__gate', maxAgeS: 0, sameSite: 'Strict', secure }))
+  /** The nonces a request's cookie holds that could still sign in. */
+  const heldNonces = (req) => [...new Set(String(parseCookies(req.headers.cookie)[NONCE_COOKIE] ?? '').split('.'))]
+    .slice(0, MAX_LOGIN_PAGES).filter((n) => nonces.live(n))
 
   /**
    * The signed-in person behind a request, or null. Also enforces the
@@ -259,6 +274,23 @@ export function createGate({
     return p
   }
 
+  /**
+   * `backendFor`, waited on for at most `ms` while the crew shell is still
+   * being built: a friend's backend waits for that build (seconds after a
+   * gate start, three minutes at worst), and a request must not hang on it
+   * with nothing to show — it gets the "starting" answer, and the setup goes
+   * on without it. STILL_SETTING_UP when the wait ran out.
+   */
+  function backendWithin(who, ms) {
+    const pending = backendFor(who)
+    if (who.access.owner || crewShellSettled) return pending
+    let timer
+    const out = new Promise((resolve) => { timer = setTimeout(resolve, ms, STILL_SETTING_UP) })
+    // (race also handles a later rejection of `pending`: a setup that fails
+    // after this request gave up on it is the next request's to report)
+    return Promise.race([pending, out]).finally(() => clearTimeout(timer))
+  }
+
   /** The owner's backend, started with the gate rather than on first use. */
   function startOwner() {
     return supervisor.ensure(specFor(OWNER_KEY, config.get()))
@@ -319,7 +351,7 @@ export function createGate({
         'content-security-policy': LOGIN_CSP,
         // Google's popup has to be able to talk back to this window.
         'cross-origin-opener-policy': 'same-origin-allow-popups',
-        'set-cookie': nonceCookie(nonce, secure),
+        'set-cookie': nonceCookie([nonce, ...heldNonces(req)].slice(0, MAX_LOGIN_PAGES), secure),
       })
     }
 
@@ -387,6 +419,17 @@ export function createGate({
 
   /** GET /__gate/connect/<svc>[/callback] — see connect.mjs. */
   async function connectRoute(req, res, cfg, secure, { svc, isCallback, query }) {
+    // handleRequest has matched Host against gate.json, so this is the
+    // configured origin the person is actually using.
+    const here = originForHost(cfg, req.headers.host)
+    if (isCallback) {
+      // Back on the canonical origin from a Connect pressed on another one
+      // (connect.mjs, "One callback URI per provider"): the session that
+      // started it lives there, so that is where it is finished. Before any
+      // session check — this origin may have none.
+      const back = connector.returnOriginFor({ svc, state: query.get('state') })
+      if (back && back !== here && cfg.origins.includes(back)) return seeOther(res, back + req.url)
+    }
     const who = await identify(req, cfg)
     if (!who) return signedOut(req, res)
     const headers = slidCookie(who, secure)
@@ -395,10 +438,8 @@ export function createGate({
       const r = await connector.callback({ svc, token: who.token, query, who: person })
       return seeOther(res, r.location, headers)
     }
-    // handleRequest has matched Host against gate.json, so this is the
-    // configured origin the person is actually using.
-    const origin = originForHost(cfg, req.headers.host)
-    const r = await connector.start({ svc, token: who.token, origin })
+    const origin = connectOriginFor(cfg, svc, here, { loopbackOk: !!PROVIDERS[svc].loopbackCallbacks })
+    const r = await connector.start({ svc, token: who.token, origin, returnOrigin: here })
     if (r.unavailable) {
       return sendHtml(res, 503, connectUnavailablePage({ name: PROVIDERS[svc].name, svc, owner: person.owner, problem: r.unavailable }),
         { 'content-security-policy': PAGE_CSP, ...headers })
@@ -423,24 +464,30 @@ export function createGate({
       return sendJson(res, 400, { code: 'bad_request', error: 'That sign-in request was malformed.' })
     }
     const cookies = parseCookies(req.headers.cookie)
+    // Exactly as the cookie spells them: one that is no longer live is
+    // refused by `spend` below with "already used, or timed out", which says
+    // more than "not started from this page" would.
+    const held = String(cookies[NONCE_COOKIE] ?? '').split('.').slice(0, MAX_LOGIN_PAGES).filter(Boolean)
     let identity
     try {
-      identity = await verify(body?.credential, { clientId: cfg.googleClientId, nonce: cookies[NONCE_COOKIE] || null })
+      identity = await verify(body?.credential, { clientId: cfg.googleClientId, nonce: held })
     } catch (e) {
       if (!(e instanceof SignInError)) throw e
       return sendJson(res, 401, { code: e.code, error: e.message })
     }
-    // The token checks out and carries the cookie's nonce; now that nonce has
-    // to be one this gate issued and nobody has used. Spent here, whatever
-    // happens next, so the same credential never signs in twice.
-    const spent = await nonces.spend(cookies[NONCE_COOKIE])
+    // The token checks out and carries one of the cookie's nonces; now that
+    // nonce has to be one this gate issued and nobody has used. Spent here,
+    // whatever happens next, so the same credential never signs in twice.
+    // The other pages' nonces stay in the cookie, for those pages.
+    const spent = await nonces.spend(identity.nonce)
     if (spent === 'full') {
       log(`[gate] ${nonces.max} sign-ins in the last ${Math.round(nonces.ttlMs / 60_000)} minutes — refusing more until the oldest expire`)
       return sendJson(res, 503, { code: 'sign_in_busy', error: 'Trail Train has had too many sign-ins in the last half hour. Try again in a few minutes.' }, { 'retry-after': '60' })
     }
+    const othersCookie = nonceCookie(held.filter((n) => n !== identity.nonce && nonces.live(n)), secure)
     if (spent !== 'ok') {
       return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
-        { 'set-cookie': clearNonce(secure) })
+        { 'set-cookie': othersCookie })
     }
     const access = accessFor(cfg, identity.email)
     if (!access) {
@@ -467,13 +514,15 @@ export function createGate({
     // Start their app now, so it boots while the browser navigates.
     backendFor({ user, access }).catch((e) => log(`[gate] could not start ${user.id}'s backend: ${e.message}`))
     return sendJson(res, 200, { ok: true, next: safeNext(body?.next ?? '/') }, {
-      'set-cookie': [sessionCookie(token, secure), clearNonce(secure)],
+      'set-cookie': [sessionCookie(token, secure), othersCookie],
     })
   }
 
   // ---------- everything else: the person's app ----------
 
   async function handleRequest(req, res) {
+    // Before anything routes on, or forwards, the target (http-util.mjs).
+    if (!originFormTarget(req.url)) return sendText(res, 400, 'Bad request target.')
     const cfg = config.get()
     const origin = originForHost(cfg, req.headers.host)
     if (!origin) return sendText(res, 403, 'Trail Train does not answer on this address.')
@@ -490,7 +539,8 @@ export function createGate({
       const stale = parseCookies(req.headers.cookie)[SESSION_COOKIE] !== undefined
       return signedOut(req, res, stale ? { 'set-cookie': clearSession(secure) } : {})
     }
-    const b = await backendFor(who)
+    const b = await backendWithin(who, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
+    if (b === STILL_SETTING_UP) return notStarted(req, res, supervisor.get(keyFor(who.access, who.user)), who)
     if (!b) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     if (b.state !== 'ready') {
       const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
@@ -520,6 +570,7 @@ export function createGate({
 
   async function handleUpgrade(req, socket, head) {
     socket.on('error', () => {})
+    if (!originFormTarget(req.url)) return refuseUpgrade(socket, 400, 'Bad Request')
     const cfg = config.get()
     const origin = originForHost(cfg, req.headers.host)
     if (!origin) return refuseUpgrade(socket, 403, 'Forbidden')
@@ -529,7 +580,8 @@ export function createGate({
     if (!cfg.origins.includes(req.headers.origin)) return refuseUpgrade(socket, 403, 'Forbidden')
     const who = await identify(req, cfg)
     if (!who) return refuseUpgrade(socket, 401, 'Unauthorized')
-    const b = await backendFor(who)
+    const b = await backendWithin(who, bootWaitMs.other)
+    if (b === STILL_SETTING_UP) return refuseUpgrade(socket, 503, 'Service Unavailable')
     if (!b) return refuseUpgrade(socket, 401, 'Unauthorized')
     if (b.state !== 'ready' && !(await supervisor.waitReady(b.key, bootWaitMs.other))) {
       return refuseUpgrade(socket, 503, 'Service Unavailable')

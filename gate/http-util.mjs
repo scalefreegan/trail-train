@@ -50,6 +50,23 @@ export function safeNext(raw) {
   return out
 }
 
+/**
+ * Whether a request target is in origin-form: a path on this server, the
+ * only form a browser sends us. Node also accepts absolute-form
+ * ("GET http://host/x") and `*`, and the gate's routing and a backend's path
+ * guards read the target as a path while Vite's file serving resolves it with
+ * the URL parser, so a target the two read differently ("http://host/@fs/…",
+ * "//host/@fs/…", "/\host/@fs/…" — the parser treats a backslash as a slash)
+ * would slip past one of them. A target only counts if the URL parser, too,
+ * leaves it on this host.
+ */
+export function originFormTarget(url) {
+  if (typeof url !== 'string' || !url.startsWith('/')) return false
+  let u
+  try { u = new URL(url, 'http://gate.invalid') } catch { return false }
+  return u.origin === 'http://gate.invalid'
+}
+
 /** A top-level page load (as opposed to fetch/XHR, an image, a script…):
  *  these get redirects and HTML pages; everything else gets JSON. Browsers
  *  say so in Sec-Fetch-Mode; the Accept header is the fallback for clients

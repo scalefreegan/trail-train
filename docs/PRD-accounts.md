@@ -91,6 +91,7 @@ logs/<id>.log      backend stdout/stderr
   "googleClientId": "….apps.googleusercontent.com",
   "owner": "owner@gmail.com",
   "origins": ["http://localhost:38100", "https://<mac>.<tailnet>.ts.net"],
+  "connectOrigin": "https://<mac>.<tailnet>.ts.net",
   "defaultDailyAgentRuns": 10,
   "users": [{ "email": "friend@gmail.com", "dailyAgentRuns": 10 }]
 }
@@ -101,6 +102,17 @@ logs/<id>.log      backend stdout/stderr
   `users` locks them out at once); the account itself is keyed by Google's
   `sub`, so one Google identity = one account.
 - With no `gate.json`, the gate refuses to start and says what to create.
+- `connectOrigin` (optional): the origin whose `/__gate/connect/<svc>/callback`
+  the providers send people back to, i.e. the one redirect URI to register
+  with each. One of `origins`; either a string (every provider) or
+  `{ "google": …, "oura": …, "strava": … }`. Unset, it is the first https
+  origin in `origins` (the tailnet one), except that Strava, which always
+  accepts a localhost callback, keeps a Connect pressed on localhost there;
+  with no https origin at all, it is the origin in use. A Connect pressed on
+  another origin (the owner at the Mac, on localhost) is sent back there
+  from the callback before anything is checked or exchanged, because the
+  session cookie belongs to that origin; the browser doing the Connect must
+  be able to open `connectOrigin`.
 
 ### Sign-in
 
@@ -109,11 +121,13 @@ logs/<id>.log      backend stdout/stderr
   `schoolhouse-arcade/web/src/arcade/SignIn.tsx`. The **nonce is
   server-issued**: the page response sets a short-lived httpOnly
   `tt_nonce` cookie and passes the same value to `google.accounts.id.initialize`.
+  The cookie keeps the last eight pages' unused nonces (dot-separated), so
+  every sign-in page open in a browser can sign in, not only the last loaded.
 - `POST /__gate/google { credential }` verifies the ID token with `jose`
   (`createRemoteJWKSet("https://www.googleapis.com/oauth2/v3/certs")`,
   issuer `https://accounts.google.com` or `accounts.google.com`,
   audience = `googleClientId`, `email_verified === true`,
-  `nonce === tt_nonce cookie`), checks the allowlist, creates the account
+  `nonce` one of the `tt_nonce` cookie's, issued by this gate and spent once), checks the allowlist, creates the account
   and its root on first sign-in, and starts a session.
 - Session: 32 random bytes, cookie `tt_session` (HttpOnly, SameSite=Lax,
   Path=/, Secure when the request came in over an https origin), stored as

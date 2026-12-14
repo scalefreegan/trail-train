@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { test } from 'node:test'
 
@@ -281,7 +282,8 @@ test('open redirects are refused wherever next is read', async (t) => {
   assert.equal(already.status, 302)
   assert.equal(already.headers.location, '/', 'already signed in: straight on, but only to a local path')
   const signedOutNav = await g.call({ path: '//evil.example/x', headers: NAV })
-  assert.equal(signedOutNav.headers.location, `/__gate/login?next=${encodeURIComponent('/')}`, 'a scheme-relative request path is not echoed into next')
+  assert.equal(signedOutNav.status, 400, 'a scheme-relative request path is refused outright, never echoed into next')
+  assert.equal(signedOutNav.headers.location, undefined)
 })
 
 test('Host must be a configured origin\'s; state changes need a configured Origin', async (t) => {
@@ -539,4 +541,125 @@ test('a key set from another run cannot sign anybody in', async (t) => {
   const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}` }, body: { credential: await impostor.token({ nonce }) } })
   assert.equal(r.status, 401)
   assert.equal(r.json.code, 'bad_token')
+})
+
+/** One raw HTTP/1.1 exchange, so a test can send a request target no client
+ *  library would (absolute-form, `*`, a backslash). Resolves with the status
+ *  line. */
+function rawRequest(port, text) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, '127.0.0.1', () => s.write(text))
+    let out = ''
+    const done = () => resolve(out.split('\r\n')[0])
+    s.on('data', (d) => { out += d })
+    s.on('close', done)
+    s.on('error', done)
+    setTimeout(() => s.destroy(), 2000)
+  })
+}
+
+test('a request target that is not a path on this host is refused 400 before anything routes or proxies it', async (t) => {
+  const g = await startGate(t)
+  const { session } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const before = g.backend.seen.length
+  const head = (target, extra = '') =>
+    `GET ${target} HTTP/1.1\r\nHost: ${g.hostHeader}\r\nCookie: tt_session=${session}\r\n${extra}Connection: close\r\n\r\n`
+  for (const target of ['http://evil.example/@fs/etc/passwd', `http://${g.hostHeader}/__gate/me`, '//evil.example/@fs/etc/passwd', '/\\evil.example/@fs/etc/passwd', '*']) {
+    assert.match(await rawRequest(g.port, head(target)), /^HTTP\/1\.1 400 /, target)
+    const ws = `Origin: ${g.local}\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n`
+    assert.match(await rawRequest(g.port, head(target, ws).replace('Connection: close', 'Connection: Upgrade')), /^HTTP\/1\.1 400 /, `upgrade to ${target}`)
+  }
+  assert.equal(g.backend.seen.length, before, 'none of them reached the backend')
+  // An ordinary path still goes through.
+  assert.match(await rawRequest(g.port, head('/@vite/client?x=1')), /^HTTP\/1\.1 200 /)
+  assert.equal(g.backend.seen.at(-1).url, '/@vite/client?x=1')
+})
+
+test('while the crew shell is still being built, a friend gets the "starting" answer at once, not a request that hangs; once built, their app', async (t) => {
+  let finish
+  const build = new Promise((r) => { finish = r })
+  const g = await startGate(t, { crewShell: build })
+  const { session } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const cookie = `tt_session=${session}`
+  const timed = async (p) => { const t0 = Date.now(); const r = await p; return { r, ms: Date.now() - t0 } }
+
+  const page = await timed(g.call({ path: '/', headers: { ...NAV, cookie } }))
+  assert.equal(page.r.status, 503)
+  assert.match(page.r.text, /Starting your app/)
+  assert.ok(page.ms < 1000, `answered in ${page.ms} ms`)
+  const api = await timed(g.call({ path: '/api/x', headers: { ...FETCH, cookie } }))
+  assert.equal(api.r.status, 503)
+  assert.equal(api.r.json.code, 'starting')
+  assert.equal((await upgrade(g, { origin: g.local, cookie })).status, 503)
+  assert.equal(g.supervisor.specs.length, 0, 'no friend backend was started without its shell')
+
+  // The owner never waits for it.
+  const { session: owner } = await g.signIn()
+  assert.equal((await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${owner}` } })).status, 200)
+
+  finish('/tmp/crew-shell/crew.html')
+  await build
+  const after = await g.call({ path: '/api/x', headers: { ...FETCH, cookie } })
+  assert.equal(after.status, 200)
+  const spec = g.supervisor.specs.find((s) => s.key !== 'owner')
+  assert.equal(spec.env.TRAIL_CREW_SHELL, '/tmp/crew-shell/crew.html', 'started with the shell once it was there')
+})
+
+test('several sign-in pages open in one browser: each can sign in, each nonce still only once', async (t) => {
+  const g = await startGate(t)
+  // The browser's jar: each page load replaces the cookie with what it sets.
+  let jar = ''
+  const load = async () => {
+    const page = await g.call({ path: '/__gate/login', headers: jar ? { cookie: `tt_nonce=${jar}` } : {} })
+    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+    return page.text.match(/data-nonce="([^"]+)"/)[1]
+  }
+  const post = async (nonce, extra = {}) => {
+    const res = await g.call({
+      method: 'POST', path: '/__gate/google',
+      headers: { 'content-type': 'application/json', cookie: `tt_nonce=${jar}` },
+      body: { credential: await g.google.token({ nonce, ...extra }), next: '/' },
+    })
+    const set = cookieValue(res.headers['set-cookie'], 'tt_nonce')
+    if (set !== undefined) jar = set
+    return res
+  }
+  const tab1 = await load()
+  const tab2 = await load()
+  const tab3 = await load()
+  assert.equal(new Set([tab1, tab2, tab3]).size, 3)
+  assert.deepEqual(jar.split('.'), [tab3, tab2, tab1], 'the cookie holds all three, newest first')
+
+  const first = await post(tab1)
+  assert.equal(first.status, 200, JSON.stringify(first.json))
+  assert.ok(cookieValue(first.headers['set-cookie'], 'tt_session'))
+  assert.deepEqual(jar.split('.'), [tab3, tab2], 'the one used is gone from the cookie; the others stay')
+  assert.equal((await post(tab2)).status, 200, 'the second tab signs in too')
+  assert.deepEqual(jar.split('.'), [tab3])
+
+  // Still once each: tab 1's nonce, replayed with the cookie put back, is spent.
+  jar = [tab3, tab1].join('.')
+  const replay = await post(tab1)
+  assert.equal(replay.status, 401)
+  assert.equal(replay.json.code, 'sign_in_expired')
+  assert.equal(jar, tab3, 'the spent one is dropped, the live one kept')
+  // A nonce this browser was never given is still not one it can use.
+  const elsewhere = (await g.call({ path: '/__gate/login' })).text.match(/data-nonce="([^"]+)"/)[1]
+  assert.equal((await post(elsewhere)).json.code, 'bad_nonce')
+  const last = await post(tab3)
+  assert.equal(last.status, 200, 'and the last tab still can')
+  assert.ok(cookieAttrs(last.headers['set-cookie'], 'tt_nonce').includes('max-age=0'), 'the last one used clears the cookie')
+})
+
+test('the nonce cookie keeps only the last few pages, and only nonces that could still sign in', async (t) => {
+  const g = await startGate(t)
+  let jar = 'made-up.' + 'x'.repeat(54)
+  const seen = []
+  for (let i = 0; i < 12; i++) {
+    const page = await g.call({ path: '/__gate/login', headers: { cookie: `tt_nonce=${jar}` } })
+    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+    seen.unshift(page.text.match(/data-nonce="([^"]+)"/)[1])
+  }
+  assert.deepEqual(jar.split('.'), seen.slice(0, 8), 'the eight newest, nothing made up')
+  assert.ok(jar.length < 600)
 })

@@ -417,3 +417,28 @@ test('a record that does not match the process now under its pid ends nothing: t
   assert.notEqual(b.state, 'ready')
   assert.match(b.lastError, /already taken by pid/)
 })
+
+test('a backend whose log cannot be opened fails on its own, with backoff, and comes up once it can — the gate and other backends carry on', async (t) => {
+  const home = await tmpDir(t)
+  const logsDir = path.join(home, 'logs')
+  const unhandled = []
+  const onUnhandled = (e) => unhandled.push(e)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  // Its log file's name is taken by a directory: opening it fails (EISDIR),
+  // as it would on a full disk or with every descriptor in use.
+  fs.mkdirSync(path.join(logsDir, 'badlog.log'), { recursive: true })
+  const { sup, logs } = supervise(t, logsDir)
+  const bad = sup.ensure({ key: 'badlog', port: null, env: { PATH: process.env.PATH } })
+  const good = sup.ensure({ key: 'goodlog', port: null, env: { PATH: process.env.PATH } })
+  assert.equal(await sup.waitReady('goodlog', 5000), true, 'the other backend starts')
+  await until('the failure counted as a crash and retried', () => bad.failures >= 2)
+  assert.notEqual(bad.state, 'ready')
+  assert.match(bad.lastError, /could not open its log .*badlog\.log: EISDIR/)
+  assert.ok(logs.some((m) => /backend "badlog" could not open its log .* restarting in \d+ ms/.test(m)), logs.join('\n'))
+  assert.equal(good.state, 'ready', 'and stays up')
+  fs.rmdirSync(path.join(logsDir, 'badlog.log'))
+  assert.equal(await sup.waitReady('badlog', 5000), true, 'once the log can be written it starts')
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(unhandled, [], 'nothing reached the process as an unhandled rejection')
+})
