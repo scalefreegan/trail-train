@@ -27,8 +27,9 @@ import { RACE_SCHEMA_VERSION, listRaces, raceDir, raceKind, validateRaceJson } f
 import { raceStart, isValidTimeZone } from "./clock.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { parseGpx } from "./aid-match.mjs";
-import { arg, isFriendBackend, isMainModule, keptReplyNote, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
+import { arg, isFriendBackend, isMainModule, keptReplyNote, projectRoot, raceFileRef, scratchDir, writeJsonAtomic } from "./lib.mjs";
 import { fetchPublic } from "./safe-fetch.mjs";
+import { ASK_OWNER } from "../web/backend-env.ts";
 
 const exec = promisify(execFile);
 
@@ -110,7 +111,9 @@ async function slugExists(root, slug) {
 /** Already-exists error text shared by the plain check and the atomic claim
     below — a caller sees the same message whichever path produced it. */
 function slugTakenMessage(slug) {
-  return `races/${slug}/race.json already exists — pass refresh: true to re-intake it (hand edits are NOT merged by this stage)`;
+  return isFriendBackend()
+    ? `a race called "${slug}" already exists — open it from the race menu and refresh it to re-read its sources`
+    : `races/${slug}/race.json already exists — pass refresh: true to re-intake it (hand edits are NOT merged by this stage)`;
 }
 
 /** The same collision, but for quickCreateRace (round 3, resilience finding
@@ -1487,7 +1490,7 @@ export async function runIntake({
       // — the same place moveSources was headed — so a failure partway
       // through moveSources can still collide; that risk already exists for
       // every abort() call site above and is no worse here.
-      await abort(slug, e.message, `writing races/${slug}/ failed: ${e.message}`);
+      await abort(slug, e.message, isFriendBackend() ? `the race could not be saved — if this keeps happening, ${ASK_OWNER}` : `writing races/${slug}/ failed: ${e.message}`);
     }
     onProgress({ step: "validate", status: "done", slug, unresolved: unresolved.length });
 

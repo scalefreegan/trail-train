@@ -28,7 +28,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { arg, isMainModule, keptReplyNote, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, keptReplyNote, projectRoot, raceFileRef, writeJsonAtomic } from "./lib.mjs";
 import { loadRaceFolder, loadRaceFolderAt, raceDir } from "./race-config.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { loadFactsFromRoot } from "./facts.mjs";
@@ -1106,8 +1106,8 @@ export async function planRace({
     !Number.isNaN(Date.parse(`${race.date}T00:00:00Z`)) && !dateUnresolved;
   if (!hasConfirmedDate && !allowDateless && !dryRun) {
     const msg = race.date && dateUnresolved
-      ? `races/${slug}/race.json's date (${race.date}) is still listed in unresolved — confirm it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`
-      : `races/${slug}/race.json has no date — fill it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`;
+      ? `${raceFileRef(slug)}'s date (${race.date}) is still listed in unresolved — confirm it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`
+      : `${raceFileRef(slug)} has no date — fill it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`;
     step("load", "error", { message: msg });
     throw new Error(msg);
   }
