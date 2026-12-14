@@ -16,7 +16,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { accessFor, normEmail, originForHost } from './config.mjs'
+import { accessFor, connectOriginFor, normEmail, originForHost } from './config.mjs'
 import { PROVIDERS, createConnector } from './connect.mjs'
 import { SignInError, createNonces } from './google.mjs'
 import {
@@ -419,6 +419,17 @@ export function createGate({
 
   /** GET /__gate/connect/<svc>[/callback] — see connect.mjs. */
   async function connectRoute(req, res, cfg, secure, { svc, isCallback, query }) {
+    // handleRequest has matched Host against gate.json, so this is the
+    // configured origin the person is actually using.
+    const here = originForHost(cfg, req.headers.host)
+    if (isCallback) {
+      // Back on the canonical origin from a Connect pressed on another one
+      // (connect.mjs, "One callback URI per provider"): the session that
+      // started it lives there, so that is where it is finished. Before any
+      // session check — this origin may have none.
+      const back = connector.returnOriginFor({ svc, state: query.get('state') })
+      if (back && back !== here && cfg.origins.includes(back)) return seeOther(res, back + req.url)
+    }
     const who = await identify(req, cfg)
     if (!who) return signedOut(req, res)
     const headers = slidCookie(who, secure)
@@ -427,10 +438,8 @@ export function createGate({
       const r = await connector.callback({ svc, token: who.token, query, who: person })
       return seeOther(res, r.location, headers)
     }
-    // handleRequest has matched Host against gate.json, so this is the
-    // configured origin the person is actually using.
-    const origin = originForHost(cfg, req.headers.host)
-    const r = await connector.start({ svc, token: who.token, origin })
+    const origin = connectOriginFor(cfg, svc, here, { loopbackOk: !!PROVIDERS[svc].loopbackCallbacks })
+    const r = await connector.start({ svc, token: who.token, origin, returnOrigin: here })
     if (r.unavailable) {
       return sendHtml(res, 503, connectUnavailablePage({ name: PROVIDERS[svc].name, svc, owner: person.owner, problem: r.unavailable }),
         { 'content-security-policy': PAGE_CSP, ...headers })

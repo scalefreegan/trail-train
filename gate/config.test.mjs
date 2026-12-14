@@ -6,7 +6,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { accessFor, gateHome, originForHost, readConfigFile, validateConfig, watchConfig } from './config.mjs'
+import { CONNECT_SERVICES, accessFor, connectOriginFor, gateHome, originForHost, readConfigFile, validateConfig, watchConfig } from './config.mjs'
+import { PROVIDERS } from './connect.mjs'
 import { CLIENT_ID, FRIEND, OWNER, TAILNET, tmpDir, writeGateJson } from './testkit.mjs'
 
 const good = () => ({
@@ -113,4 +114,29 @@ test('TRAIL_GATE_HOME must be absolute; the default is ~/.trail-train', () => {
   assert.equal(gateHome({ TRAIL_GATE_HOME: '/tmp/x' }), '/tmp/x')
   assert.throws(() => gateHome({ TRAIL_GATE_HOME: 'relative/dir' }), /absolute/)
   assert.match(gateHome({}), /\.trail-train$/)
+})
+
+test('connectOrigin: one of the origins, for every provider or per provider; anything else is named', () => {
+  assert.deepEqual(validateConfig(good()).connectOrigins, { strava: null, oura: null, google: null }, 'unset: the defaults below')
+  assert.deepEqual(validateConfig({ ...good(), connectOrigin: `${TAILNET}/` }).connectOrigins, { strava: TAILNET, oura: TAILNET, google: TAILNET })
+  assert.deepEqual(validateConfig({ ...good(), connectOrigin: { google: 'http://localhost:38100' } }).connectOrigins, { strava: null, oura: null, google: 'http://localhost:38100' })
+  assert.throws(() => validateConfig({ ...good(), connectOrigin: 'https://elsewhere.example' }), /"connectOrigin" must be one of "origins" \(http:\/\/localhost:38100, https:\/\/trail\.example-tailnet\.ts\.net\), not "https:\/\/elsewhere\.example"/)
+  assert.throws(() => validateConfig({ ...good(), connectOrigin: { calendar: TAILNET, oura: 'nope' } }), (e) =>
+    /"connectOrigin" names "calendar", which is not one of strava, oura, google/.test(e.message) && /"connectOrigin\.oura" must be one of "origins"/.test(e.message))
+  assert.throws(() => validateConfig({ ...good(), connectOrigin: [TAILNET] }), /"connectOrigin" must be one of "origins", or \{ "strava": …, "oura": …, "google": … \}/)
+  assert.deepEqual(CONNECT_SERVICES, Object.keys(PROVIDERS), 'the same services Connect knows')
+})
+
+test('connectOriginFor: configured, else a loopback origin for a provider that takes one, else the first https origin, else the one in use', () => {
+  const c = validateConfig(good())
+  const local = 'http://localhost:38100'
+  assert.equal(connectOriginFor(c, 'google', local), TAILNET, 'the tailnet one, the one registered')
+  assert.equal(connectOriginFor(c, 'google', TAILNET), TAILNET)
+  assert.equal(connectOriginFor(c, 'strava', local, { loopbackOk: true }), local, 'Strava takes localhost unregistered')
+  assert.equal(connectOriginFor(c, 'strava', TAILNET, { loopbackOk: true }), TAILNET)
+  const set = validateConfig({ ...good(), connectOrigin: { google: local, strava: TAILNET } })
+  assert.equal(connectOriginFor(set, 'google', TAILNET), local, 'as configured')
+  assert.equal(connectOriginFor(set, 'strava', local, { loopbackOk: true }), TAILNET, 'configured beats the loopback default')
+  const onlyLocal = validateConfig({ ...good(), origins: [local, 'http://127.0.0.1:38100'] })
+  assert.equal(connectOriginFor(onlyLocal, 'oura', 'http://127.0.0.1:38100'), 'http://127.0.0.1:38100', 'no https origin: the one in use, as before')
 })

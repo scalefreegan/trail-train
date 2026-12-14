@@ -42,6 +42,18 @@
 // Strava from being planted in a person's account (login CSRF's twin).
 // Google also gets PKCE. A gate restart mid-flow loses the state, and the
 // person just presses Connect again.
+//
+// One callback URI per provider. The owner registers one redirect URI with
+// Google and Oura, but opens the app on two origins (localhost at the Mac,
+// the tailnet name elsewhere), and a session cookie belongs to one origin
+// only. So every connect sends the provider back to one canonical origin
+// (config.mjs, connectOriginFor), and a callback that lands on an origin
+// other than the one Connect was pressed on is first bounced back there —
+// code, state and all, consuming nothing — where the session that started
+// the flow is, and every check above runs exactly as for a same-origin flow.
+// The token exchange names the canonical redirect_uri, as the authorize step
+// did. The bounce goes only to the origin recorded with that state, which
+// was one of gate.json's origins when Connect was pressed and still has to be.
 
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
@@ -78,6 +90,9 @@ export const PROVIDERS = {
     // Strava skips its consent page for an app the athlete already approved;
     // a Connect button should always show what it is granting.
     authorizeExtra: { approval_prompt: 'force' },
+    // localhost and 127.0.0.1 are always allowed callback domains, whatever
+    // the app's registered one (config.mjs, connectOriginFor).
+    loopbackCallbacks: true,
     tokenFile: (home) => path.join(home, '.config', 'strava-mcp', 'config.json'),
     credsFile: (home) => path.join(home, '.config', 'strava-mcp', 'config.json'),
     credsDisplay: '~/.config/strava-mcp/config.json',
@@ -182,7 +197,7 @@ export function createConnector({
   clock = Date.now,
   log = (m) => console.error(m),
 } = {}) {
-  /** @type {Map<string, {state: string, verifier: string|null, redirectUri: string, expiresAt: number}>} */
+  /** @type {Map<string, {svc: string, state: string, verifier: string|null, redirectUri: string, returnOrigin: string, expiresAt: number}>} */
   const pending = new Map()
   const pendingKey = (token, svc) => `${sha256(token)}:${svc}`
 
@@ -212,9 +227,13 @@ export function createConnector({
    * GET /__gate/connect/<svc>: remember a fresh state against this session,
    * then send the browser to the provider. Returns either a redirect target
    * or the credentials problem for the error page.
-   * @param {{svc: string, token: string, origin: string}} p
+   *
+   * `origin` is where the provider sends the browser back (the canonical
+   * one, see the top); `returnOrigin` the one Connect was pressed on, where
+   * the callback is finished. The same unless the person is elsewhere.
+   * @param {{svc: string, token: string, origin: string, returnOrigin?: string}} p
    */
-  async function start({ svc, token, origin }) {
+  async function start({ svc, token, origin, returnOrigin = origin }) {
     const p = PROVIDERS[svc]
     const creds = await appCredentials(svc)
     if (!creds.ok) return { unavailable: creds }
@@ -224,13 +243,11 @@ export function createConnector({
 
     const state = crypto.randomBytes(32).toString('base64url')
     const verifier = p.pkce ? crypto.randomBytes(32).toString('base64url') : null
-    // Built from the configured origin the person is using (the caller has
-    // already matched Host against gate.json), so it is one of the URIs the
-    // owner registered with the provider, and the browser comes back to the
-    // same host its session cookie belongs to.
+    // The configured origin chosen for this provider (the caller's), so it
+    // is the URI the owner registered with it.
     const redirectUri = `${origin}/__gate/connect/${svc}/callback`
     // One flow per session per service: pressing Connect again replaces it.
-    pending.set(pendingKey(token, svc), { state, verifier, redirectUri, expiresAt: now + CONNECT_TTL_MS })
+    pending.set(pendingKey(token, svc), { svc, state, verifier, redirectUri, returnOrigin, expiresAt: now + CONNECT_TTL_MS })
 
     const url = new URL(p.authorizeUrl)
     url.searchParams.set('client_id', creds.clientId)
@@ -381,9 +398,25 @@ export function createConnector({
     return out
   }
 
+  /**
+   * Where the flow a callback carries `state` for was started — the origin
+   * to finish it on — or null when no live flow for `svc` has that state.
+   * Looks only; the callback there is what uses the flow up.
+   * @param {{svc: string, state: string|null}} p
+   */
+  function returnOriginFor({ svc, state }) {
+    if (typeof state !== 'string' || !state) return null
+    const now = clock()
+    for (const f of pending.values()) {
+      if (f.svc === svc && f.expiresAt > now && safeEqual(state, f.state)) return f.returnOrigin
+    }
+    return null
+  }
+
   return {
     start,
     callback,
+    returnOriginFor,
     status,
     appCredentials,
     /** Test-only view of the flows in progress. */

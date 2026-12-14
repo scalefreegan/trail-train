@@ -35,6 +35,9 @@ export const DEFAULTS = Object.freeze({
   defaultDailyAgentRuns: 10,
 })
 
+/** The services Connect knows (connect.mjs PROVIDERS; a test keeps the two in step). */
+export const CONNECT_SERVICES = ['strava', 'oura', 'google']
+
 /** What the error message shows when gate.json is missing entirely. */
 export const EXAMPLE = {
   googleClientId: '….apps.googleusercontent.com',
@@ -69,7 +72,7 @@ export function validateConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('gate.json must be a JSON object')
   }
-  const known = new Set(['googleClientId', 'owner', 'origins', 'defaultDailyAgentRuns', 'users', 'port', 'ownerPort'])
+  const known = new Set(['googleClientId', 'owner', 'origins', 'connectOrigin', 'defaultDailyAgentRuns', 'users', 'port', 'ownerPort'])
   for (const k of Object.keys(raw)) {
     if (!known.has(k)) problems.push(`unknown field "${k}" (known: ${[...known].join(', ')})`)
   }
@@ -97,6 +100,28 @@ export function validateConfig(raw) {
       // one origin disagree with the browser's bare scheme://host[:port].
       if (!origins.includes(u.origin)) origins.push(u.origin)
     }
+  }
+
+  // Where a provider sends the browser back after Connect (connectOriginFor
+  // below): one of `origins`, for every provider, or per provider.
+  const connectOrigins = Object.fromEntries(CONNECT_SERVICES.map((s) => [s, null]))
+  const asOrigin = (v, label) => {
+    let u
+    try { u = new URL(String(v)) } catch { u = null }
+    if (u && origins.includes(u.origin)) return u.origin
+    problems.push(`${label} must be one of "origins" (${origins.join(', ')}), not "${v}"`)
+    return null
+  }
+  if (typeof raw.connectOrigin === 'string') {
+    const o = asOrigin(raw.connectOrigin, '"connectOrigin"')
+    for (const s of CONNECT_SERVICES) connectOrigins[s] = o
+  } else if (raw.connectOrigin && typeof raw.connectOrigin === 'object' && !Array.isArray(raw.connectOrigin)) {
+    for (const [k, v] of Object.entries(raw.connectOrigin)) {
+      if (!CONNECT_SERVICES.includes(k)) problems.push(`"connectOrigin" names "${k}", which is not one of ${CONNECT_SERVICES.join(', ')}`)
+      else connectOrigins[k] = asOrigin(v, `"connectOrigin.${k}"`)
+    }
+  } else if (raw.connectOrigin !== undefined) {
+    problems.push(`"connectOrigin" must be one of "origins", or { ${CONNECT_SERVICES.map((s) => `"${s}": …`).join(', ')} }`)
   }
 
   const defaultDailyAgentRuns = raw.defaultDailyAgentRuns ?? DEFAULTS.defaultDailyAgentRuns
@@ -131,7 +156,30 @@ export function validateConfig(raw) {
   if (isPort(port) && port === ownerPort) problems.push('"port" and "ownerPort" must differ')
 
   if (problems.length) throw new Error(`gate.json has ${problems.length} problem(s):\n  - ${problems.join('\n  - ')}`)
-  return { googleClientId, owner, origins, defaultDailyAgentRuns, users, port, ownerPort }
+  return { googleClientId, owner, origins, connectOrigins, defaultDailyAgentRuns, users, port, ownerPort }
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * The origin whose /__gate/connect/<svc>/callback a provider is sent back
+ * to — the one redirect URI the owner registers with it, whichever origin
+ * the person pressed Connect on (connect.mjs carries them back there).
+ *
+ *   1. gate.json's `connectOrigin`, for every service ("https://…") or per
+ *      service ({ "google": "https://…" }) — always one of `origins`;
+ *   2. else, for a provider that takes a loopback callback without it being
+ *      registered (Strava: `loopbackOk`), the origin in use when that is a
+ *      loopback one — the owner at the Mac stays where they are;
+ *   3. else the first https origin in `origins` (the tailnet one: what a
+ *      friend can reach, and what the README has the owner register);
+ *   4. else, with no https origin at all, the origin in use.
+ */
+export function connectOriginFor(config, svc, inUse, { loopbackOk = false } = {}) {
+  const set = config.connectOrigins?.[svc]
+  if (set) return set
+  if (loopbackOk && inUse && LOOPBACK_HOSTS.has(new URL(inUse).hostname)) return inUse
+  return config.origins.find((o) => o.startsWith('https:')) ?? inUse
 }
 
 /**
