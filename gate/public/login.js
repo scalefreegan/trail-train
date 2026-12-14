@@ -53,7 +53,14 @@
       body: JSON.stringify({ credential: r.credential, next: next }),
     }).then(function (res) {
       return res.json().catch(function () { return {} }).then(function (body) {
-        if (res.ok) return window.location.replace(body.next || '/')
+        if (res.ok) {
+          // The app's first load after this must not show anything this
+          // browser kept from whoever used it before until the gate has
+          // named who signed in, however slow that answer is
+          // (web/src/account/person.ts reads this, once).
+          try { window.sessionStorage.setItem('trail-train.signed-in', '1') } catch (e) { /* storage blocked: nothing kept to show either */ }
+          return window.location.replace(body.next || '/')
+        }
         if (body.code === 'not_invited') return window.location.replace('/__gate/not-invited')
         if (body.code === 'email_taken') return window.location.replace('/__gate/already-linked')
         say(body.error || 'Sign-in did not work. Try again.')

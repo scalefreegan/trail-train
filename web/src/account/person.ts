@@ -17,6 +17,24 @@ const LAST_PERSON_KEY = "trail-train.person";
 /** Per tab: when it last reloaded because the person changed. */
 const RELOADED_AT_KEY = "trail-train.person-reloaded";
 const RELOAD_QUIET_MS = 10_000;
+/** Per tab: whom the gate last named in this tab. Dropped when the session
+    ends here (forgetNamed), and by a wipe. */
+const NAMED_KEY = "trail-train.person-named";
+/** Per tab, set by the sign-in page on its way back into the app
+    (gate/public/login.js): the next load follows a fresh sign-in. Dropped
+    once the gate has named who that is. */
+const SIGNED_IN_KEY = "trail-train.signed-in";
+
+const sessionGet = (key: string): string | null => {
+  try { return sessionStorage.getItem(key); } catch { return null; }
+};
+
+/** This tab's session has ended (signed out, or the gate said so): until the
+    gate names someone again, nothing stored is shown on a slow or missing
+    answer. */
+export function forgetNamed(): void {
+  try { sessionStorage.removeItem(NAMED_KEY); } catch { /* nothing kept */ }
+}
 
 // as the browser has them, before guardWrites puts its check in front
 const realGet = Storage.prototype.getItem;
@@ -122,25 +140,30 @@ const status = (e: unknown) => (e as { status?: unknown } | null)?.status;
     half minute for as long as it takes. */
 const RETRY_MS = [500, 1000, 2000, 4000, 8000, 15_000, 30_000];
 
+/** Said in place of the app while the gate has not yet named who is here. */
+const CHECKING = "Checking who is signed in…";
+const UNREACHED = "Could not check who is signed in to Trail Train. Trying again…";
+
 /** Run `render` once the browser is known to hold this person's data and no
     one else's: the gate is asked who is signed in first.
     - Someone else on record (or, with nobody on record, anyone but the owner,
       whose data predates the gate): wipe, then render.
-    - 401: the fetch wrapper is on its way to sign-in; nothing renders unless
-      that navigation never happens.
-    - No answer: asked again, and again, until one comes (at once when the
-      browser is back online or the tab is shown again). When the request
-      never reached the gate (offline), nothing from the server can be on
-      screen either, so what is here renders at once: a race-day page opens
-      with no signal. A gate that answers with an error is waited for as a slow
-      one is.
-    A gate slower than `patienceMs` does not hold the app up (a race-day page
-    on a poor connection must still open): it renders, so the last person's
-    data can be on screen until the answer comes, and if that answer needs a
-    wipe the screen closes at once, this tab stops writing, and it reloads.
-    A page the browser brings back from its back/forward cache shows nothing
-    until it has been asked about again: someone else may have signed in, or
-    this session ended, while it was away. */
+    - 401: the fetch wrapper is on its way to sign-in; nothing renders.
+    - No answer yet (a slow gate, an error, no connection): asked again, and
+      again, until one comes (at once when the browser is back online or the
+      tab is shown again). Meanwhile what this browser keeps is shown only
+      when it is known to be the person at the screen: this tab has had that
+      same person named by the gate before (a reload, a page back from the
+      cache), with no sign-in or sign-out since. So the owner on race day,
+      in the tab they opened at home, still gets their page with no signal:
+      at once offline, or after `patienceMs` on a slow connection. Anywhere
+      else (the load right after a sign-in above all, which is always online
+      and may be someone new) the screen says it is checking, and nothing
+      stored is shown until the gate has named the person.
+    If an answer that comes after the page is up needs a wipe, the screen
+    closes at once, this tab stops writing, and it reloads. A page the
+    browser brings back from its back/forward cache shows nothing until it
+    has been asked about again, under the same rule. */
 export function renderForPerson(render: () => (() => void) | void, patienceMs = 3000): void {
   try { store = window.localStorage; } catch { store = null; }
   settledAs = lastPerson();
@@ -151,6 +174,11 @@ export function renderForPerson(render: () => (() => void) | void, patienceMs = 
     if (e.storageArea !== store) return;
     if (e.key === null || (e.key === LAST_PERSON_KEY && e.newValue !== settledAs)) leave();
   });
+
+  /** What is stored may be shown before the gate answers: see above. */
+  const known = () =>
+    sessionGet(SIGNED_IN_KEY) == null && settledAs != null
+    && lastPerson() === settledAs && sessionGet(NAMED_KEY) === settledAs;
 
   let rendered = false;
   /** The gate has named this tab's person since the page (re)appeared. */
@@ -163,10 +191,19 @@ export function renderForPerson(render: () => (() => void) | void, patienceMs = 
   /** Shows whatever is held back: the first render, or a page back from the cache. */
   const show = () => {
     clearTimeout(patience);
+    clearTimeout(noting);
+    waiting(null);
     go();
     holdScreen(false);
   };
-  let patience = setTimeout(show, patienceMs);
+  /** No answer from the gate in time, or none at all: the page if that is
+      known to be safe, else a word that it is checking. */
+  const unanswered = (text: string) => {
+    if (known()) show();
+    else waiting(text);
+  };
+  let patience = setTimeout(() => unanswered(CHECKING), patienceMs);
+  const noting = setTimeout(() => { if (!known()) waiting(CHECKING); }, Math.min(1000, patienceMs));
 
   const settle = (me: Me) => {
     named = true;
@@ -179,6 +216,10 @@ export function renderForPerson(render: () => (() => void) | void, patienceMs = 
     else if (last !== me.email) {
       try { if (store) realSet.call(store, LAST_PERSON_KEY, me.email); } catch { /* not remembered */ }
     }
+    try {
+      sessionStorage.setItem(NAMED_KEY, me.email);
+      sessionStorage.removeItem(SIGNED_IN_KEY);
+    } catch { /* storage blocked: nothing kept to show either */ }
     if (!left) show();
   };
 
@@ -194,7 +235,10 @@ export function renderForPerson(render: () => (() => void) | void, patienceMs = 
       (e) => {
         asking = false;
         if (status(e) === 401) return;
-        if (status(e) === undefined) show();
+        // the request never reached the gate: offline, so nothing from the
+        // server can be on screen either, and no wait would help
+        if (status(e) === undefined) unanswered(UNREACHED);
+        else if (!rendered) waiting(UNREACHED);
         retry = setTimeout(ask, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
       },
     );
@@ -225,9 +269,25 @@ export function renderForPerson(render: () => (() => void) | void, patienceMs = 
     named = false;
     holdScreen(true);
     clearTimeout(patience);
-    patience = setTimeout(show, patienceMs);
+    patience = setTimeout(() => unanswered(CHECKING), patienceMs);
     askNow();
   });
+}
+
+/** A line in place of the app, or none. */
+function waiting(text: string | null): void {
+  try {
+    let note = document.querySelector<HTMLElement>(".person-wait");
+    if (text == null) { note?.remove(); return; }
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "person-wait";
+      note.setAttribute("role", "status");
+      note.style.cssText = "margin: 2rem; font: 1rem system-ui, sans-serif; color: #8a8f98;";
+      document.body.append(note);
+    }
+    note.textContent = text;
+  } catch { /* no document to say it in */ }
 }
 
 /** Everything in the page hidden, or shown again: a page back from the
@@ -240,7 +300,7 @@ function holdScreen(hold: boolean): void {
     if (held) return;
     const style = document.createElement("style");
     style.id = id;
-    style.textContent = "body > * { visibility: hidden !important; }";
+    style.textContent = "body > :not(.person-wait) { visibility: hidden !important; }";
     document.head.append(style);
   } catch { /* no document to hide */ }
 }
