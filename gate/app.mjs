@@ -49,6 +49,7 @@ const STATIC = {
  *   home: string,
  *   checkout: string,
  *   throttle?: ReturnType<typeof createThrottle>,
+ *   loginPageThrottle?: ReturnType<typeof createThrottle>,
  *   bootWaitMs?: {navigation: number, other: number},
  *   log?: (m: string) => void,
  *   connector?: ReturnType<typeof createConnector>,
@@ -63,10 +64,14 @@ const STATIC = {
 export function createGate({
   config, store, verify, supervisor, home, checkout,
   throttle = createThrottle(),
+  // Loading the login page keeps nothing (its nonce is signed, not stored),
+  // but it is free to anyone who can reach the gate, so each client gets a
+  // generous handful a minute and no more.
+  loginPageThrottle = createThrottle({ limit: 30, globalLimit: 600, windowMs: 60_000 }),
   bootWaitMs = { navigation: 1500, other: 15_000 },
   log = (m) => console.error(m),
   connector = createConnector({ log }),
-  nonces = createNonces(),
+  nonces = createNonces({ home }),
   crewShell = null,
 }) {
   let crewShellPath = null
@@ -291,6 +296,10 @@ export function createGate({
       const next = safeNext(query.get('next') ?? '/')
       const who = await identify(req, cfg)
       if (who) return redirect(res, next, who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
+      const t = loginPageThrottle.take(clientKey(req))
+      if (!t.ok) {
+        return sendText(res, 429, 'Too many sign-in page loads from here. Wait a minute, then reload.', { 'retry-after': String(t.retryAfterS) })
+      }
       const nonce = nonces.issue()
       return sendHtml(res, 200, loginPage({ clientId: cfg.googleClientId, nonce, next }), {
         'content-security-policy': LOGIN_CSP,
@@ -403,7 +412,12 @@ export function createGate({
     // The token checks out and carries the cookie's nonce; now that nonce has
     // to be one this gate issued and nobody has used. Spent here, whatever
     // happens next, so the same credential never signs in twice.
-    if (!nonces.spend(cookies[NONCE_COOKIE])) {
+    const spent = await nonces.spend(cookies[NONCE_COOKIE])
+    if (spent === 'full') {
+      log(`[gate] ${nonces.max} sign-ins in the last ${Math.round(nonces.ttlMs / 60_000)} minutes — refusing more until the oldest expire`)
+      return sendJson(res, 503, { code: 'sign_in_busy', error: 'Trail Train has had too many sign-ins in the last half hour. Try again in a few minutes.' }, { 'retry-after': '60' })
+    }
+    if (spent !== 'ok') {
       return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
         { 'set-cookie': clearNonce(secure) })
     }

@@ -11,6 +11,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { test } from 'node:test'
 
+import { createNonces } from './google.mjs'
 import { createThrottle } from './http-util.mjs'
 import { cookieAttrs, cookieValue, startGate } from './harness.mjs'
 import { FRIEND, OWNER, TAILNET, googleStandIn } from './testkit.mjs'
@@ -34,7 +35,7 @@ test('the login page: CSP for Google\'s button only, a fresh httpOnly nonce, the
   assert.doesNotMatch(page.text, /<script>|<style>|style="/, 'nothing inline for the CSP to have to allow')
 
   const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
-  assert.match(nonce, /^[A-Za-z0-9_-]{32}$/)
+  assert.match(nonce, /^[A-Za-z0-9_-]{54}$/)
   assert.deepEqual(cookieAttrs(page.headers['set-cookie'], 'tt_nonce'), ['path=/__gate', 'max-age=1800', 'httponly', 'samesite=strict'])
   assert.ok(page.text.includes(`data-nonce="${nonce}"`))
   assert.ok(page.text.includes('data-client-id="1234567890-test.apps.googleusercontent.com"'))
@@ -146,6 +147,44 @@ test('a credential signs in once: replayed with the nonce read out of it, or wit
   const forged = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce: 'never-issued' })
   assert.equal((await post('never-issued', forged)).json.code, 'sign_in_expired', 'a nonce the gate never handed out')
   assert.equal(g.store._sessions.size, 2, 'the two genuine sign-ins, nothing more')
+})
+
+test('a flood of login-page loads from one client does not cost another person their sign-in', async (t) => {
+  // A small book (50) so the flood is quick; the gate's own is 10,000.
+  const g = await startGate(t, { nonces: (home) => createNonces({ home, max: 50 }) })
+  const page = await g.call({ path: '/__gate/login', headers: { 'x-forwarded-for': '100.64.0.1' } })
+  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  for (let i = 0; i < 120; i++) {
+    assert.equal((await g.call({ path: '/__gate/login', headers: { 'x-forwarded-for': '100.64.0.66' } })).status, 200)
+  }
+  const credential = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce })
+  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}`, 'x-forwarded-for': '100.64.0.1' }, body: { credential } })
+  assert.equal(r.status, 200, r.text)
+})
+
+test('the login page is throttled per client', async (t) => {
+  const g = await startGate(t, { loginPageThrottle: createThrottle({ limit: 2, globalLimit: 100, windowMs: 60_000 }) })
+  const load = (xff) => g.call({ path: '/__gate/login', headers: { ...NAV, 'x-forwarded-for': xff } })
+  assert.equal((await load('100.64.0.1')).status, 200)
+  assert.equal((await load('100.64.0.1')).status, 200)
+  const third = await load('100.64.0.1')
+  assert.equal(third.status, 429)
+  assert.ok(Number(third.headers['retry-after']) > 0)
+  assert.equal(third.headers['set-cookie'], undefined, 'no nonce handed out')
+  assert.equal((await load('100.64.0.2')).status, 200, 'another person on the tailnet is not held up')
+})
+
+test('with the book of used nonces full, sign-in is refused plainly — and a used one is never let back in', async (t) => {
+  const g = await startGate(t, { nonces: (home) => createNonces({ home, max: 1 }) })
+  const first = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  assert.equal(first.res.status, 200)
+  const second = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  assert.equal(second.res.status, 503)
+  assert.equal(second.res.json.code, 'sign_in_busy')
+  assert.match(second.res.json.error, /too many sign-ins/)
+  assert.equal(second.session, undefined)
+  const replay = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${first.nonce}` }, body: { credential: await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce: first.nonce }) } })
+  assert.deepEqual([replay.status, replay.json.code], [401, 'sign_in_expired'])
 })
 
 test('sign-in attempts are throttled per client', async (t) => {
