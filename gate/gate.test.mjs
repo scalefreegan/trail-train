@@ -573,3 +573,33 @@ test('a request target that is not a path on this host is refused 400 before any
   assert.match(await rawRequest(g.port, head('/@vite/client?x=1')), /^HTTP\/1\.1 200 /)
   assert.equal(g.backend.seen.at(-1).url, '/@vite/client?x=1')
 })
+
+test('while the crew shell is still being built, a friend gets the "starting" answer at once, not a request that hangs; once built, their app', async (t) => {
+  let finish
+  const build = new Promise((r) => { finish = r })
+  const g = await startGate(t, { crewShell: build })
+  const { session } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  const cookie = `tt_session=${session}`
+  const timed = async (p) => { const t0 = Date.now(); const r = await p; return { r, ms: Date.now() - t0 } }
+
+  const page = await timed(g.call({ path: '/', headers: { ...NAV, cookie } }))
+  assert.equal(page.r.status, 503)
+  assert.match(page.r.text, /Starting your app/)
+  assert.ok(page.ms < 1000, `answered in ${page.ms} ms`)
+  const api = await timed(g.call({ path: '/api/x', headers: { ...FETCH, cookie } }))
+  assert.equal(api.r.status, 503)
+  assert.equal(api.r.json.code, 'starting')
+  assert.equal((await upgrade(g, { origin: g.local, cookie })).status, 503)
+  assert.equal(g.supervisor.specs.length, 0, 'no friend backend was started without its shell')
+
+  // The owner never waits for it.
+  const { session: owner } = await g.signIn()
+  assert.equal((await g.call({ path: '/api/x', headers: { ...FETCH, cookie: `tt_session=${owner}` } })).status, 200)
+
+  finish('/tmp/crew-shell/crew.html')
+  await build
+  const after = await g.call({ path: '/api/x', headers: { ...FETCH, cookie } })
+  assert.equal(after.status, 200)
+  const spec = g.supervisor.specs.find((s) => s.key !== 'owner')
+  assert.equal(spec.env.TRAIL_CREW_SHELL, '/tmp/crew-shell/crew.html', 'started with the shell once it was there')
+})

@@ -36,6 +36,8 @@ const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 export const OWNER_KEY = 'owner'
 /** How long a backend may be "starting" before the owner's page says why. */
 const SAY_WHY_AFTER_MS = 10_000
+/** backendWithin's answer when the wait for a backend's setup ran out. */
+const STILL_SETTING_UP = Symbol('still setting up')
 
 const STATIC = {
   '/__gate/login.js': { file: path.join(GATE_DIR, 'public', 'login.js'), type: 'text/javascript; charset=utf-8' },
@@ -77,7 +79,8 @@ export function createGate({
   crewShell = null,
 }) {
   let crewShellPath = null
-  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {})
+  let crewShellSettled = false
+  const crewShellReady = Promise.resolve(crewShell).then((p) => { crewShellPath = p ?? null }, () => {}).finally(() => { crewShellSettled = true })
   const favicon = path.join(checkout, 'web', 'public', 'favicon.svg')
   const NONCE_TTL_S = Math.round(nonces.ttlMs / 1000)
 
@@ -257,6 +260,23 @@ export function createGate({
     })().finally(() => settingUp.delete(key))
     settingUp.set(key, p)
     return p
+  }
+
+  /**
+   * `backendFor`, waited on for at most `ms` while the crew shell is still
+   * being built: a friend's backend waits for that build (seconds after a
+   * gate start, three minutes at worst), and a request must not hang on it
+   * with nothing to show — it gets the "starting" answer, and the setup goes
+   * on without it. STILL_SETTING_UP when the wait ran out.
+   */
+  function backendWithin(who, ms) {
+    const pending = backendFor(who)
+    if (who.access.owner || crewShellSettled) return pending
+    let timer
+    const out = new Promise((resolve) => { timer = setTimeout(resolve, ms, STILL_SETTING_UP) })
+    // (race also handles a later rejection of `pending`: a setup that fails
+    // after this request gave up on it is the next request's to report)
+    return Promise.race([pending, out]).finally(() => clearTimeout(timer))
   }
 
   /** The owner's backend, started with the gate rather than on first use. */
@@ -492,7 +512,8 @@ export function createGate({
       const stale = parseCookies(req.headers.cookie)[SESSION_COOKIE] !== undefined
       return signedOut(req, res, stale ? { 'set-cookie': clearSession(secure) } : {})
     }
-    const b = await backendFor(who)
+    const b = await backendWithin(who, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
+    if (b === STILL_SETTING_UP) return notStarted(req, res, supervisor.get(keyFor(who.access, who.user)), who)
     if (!b) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     if (b.state !== 'ready') {
       const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
@@ -532,7 +553,8 @@ export function createGate({
     if (!cfg.origins.includes(req.headers.origin)) return refuseUpgrade(socket, 403, 'Forbidden')
     const who = await identify(req, cfg)
     if (!who) return refuseUpgrade(socket, 401, 'Unauthorized')
-    const b = await backendFor(who)
+    const b = await backendWithin(who, bootWaitMs.other)
+    if (b === STILL_SETTING_UP) return refuseUpgrade(socket, 503, 'Service Unavailable')
     if (!b) return refuseUpgrade(socket, 401, 'Unauthorized')
     if (b.state !== 'ready' && !(await supervisor.waitReady(b.key, bootWaitMs.other))) {
       return refuseUpgrade(socket, 503, 'Service Unavailable')
