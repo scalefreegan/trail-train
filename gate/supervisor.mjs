@@ -17,11 +17,16 @@
 // before the restart.
 //
 // The cost of detaching is that a gate killed with SIGKILL leaves its
-// backends running. "Ready" is therefore never just "something answers on the
-// port": a fixed port (the owner's) that is already taken before the spawn is
-// reported loudly with the pid holding it, and a backend only counts as ready
-// once the listener on its port is the process the gate started (lsof) — so a
-// stale Vite from a killed gate is never proxied to, whatever its port.
+// backends running. So each spawn is written down — <pidDir>/<key>.json:
+// its pid, port, start time and command line, as ps reports them — and the
+// record is removed when that process exits. A gate starting up ends every
+// recorded backend that is still running (same pid, same start time, same
+// command: never a process that merely reuses the pid), and so does a launch
+// that finds its fixed port (the owner's) held by one. A port held by
+// anything else is reported loudly with the pid holding it, and left alone.
+// "Ready" is never just "something answers on the port" either: a backend
+// only counts as ready once the listener on its port is the process the gate
+// started (lsof), so a stray Vite is never proxied to, whatever its port.
 //
 // Each spawn also gets a fresh random TRAIL_BACKEND_TOKEN. The gate sends it
 // as X-Trail-Backend-Token on every request it proxies (proxy.mjs) and on its
@@ -194,6 +199,31 @@ function signalTree({ pids, groups }, signal) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
+/**
+ * A running process's start time and command line, exactly as ps prints them
+ * (C locale, so the two always compare equal for the same process), and its
+ * parent; null when there is no such process. Together with the pid, the
+ * start time and command name one process: a pid the OS has since handed to
+ * something else has another start time or command.
+ * @returns {Promise<null | {ppid: number, lstart: string, command: string}>}
+ */
+export async function processIdentity(pid) {
+  let out
+  try {
+    out = (await execFileP('ps', ['-o', 'ppid=,lstart=,command=', '-ww', '-p', String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: 'C' } })).stdout
+  } catch { return null }
+  const m = String(out).trim().match(/^(\d+) +(\S+ \S+ +\d+ \d\d:\d\d:\d\d \d{4}) +(.+)$/)
+  return m ? { ppid: Number(m[1]), lstart: m[2], command: m[3] } : null
+}
+
+/** Write `data` to `file` (mode 600), whole or not at all. */
+function writePrivateSync(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`
+  fs.writeFileSync(tmp, JSON.stringify(data) + '\n', { mode: 0o600 })
+  fs.renameSync(tmp, file)
+}
+
 /** The header that carries a backend's per-spawn token (see the top). */
 export const BACKEND_TOKEN_HEADER = 'x-trail-backend-token'
 
@@ -211,13 +241,29 @@ export function probe(port, pathName, token) {
   })
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** Resolves once `proc` has exited, or after `ms` regardless. */
+function exited(proc, ms) {
+  if (proc.exitCode != null || proc.signalCode != null) return Promise.resolve()
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms)
+    proc.once('exit', () => { clearTimeout(t); resolve() })
+  })
+}
+
 /**
- * @param {{logsDir: string, command: (o: {port: number}) => {command: string, args: string[], cwd: string},
+ * `pidDir` is where each running backend is written down (see the top); the
+ * gate passes <home>/backends. Without one, nothing is recorded and nothing an
+ * earlier gate left running is ended.
+ *
+ * @param {{logsDir: string, pidDir?: string|null, command: (o: {port: number}) => {command: string, args: string[], cwd: string},
  *   healthPath?: string, readyTimeoutMs?: number, stopGraceMs?: number, treeEveryMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
  *   log?: (m: string) => void}} opts
  */
 export function createSupervisor({
   logsDir,
+  pidDir = null,
   command,
   healthPath = '/',
   readyTimeoutMs = 90_000,
@@ -228,28 +274,131 @@ export function createSupervisor({
 }) {
   /** @type {Map<string, any>} */
   const backends = new Map()
+  /** Stops under way, by key. A launch for that key waits for its stop: the
+   *  old process may still hold the port (the owner's is fixed). */
+  const stopping = new Map()
 
   function settleWaiters(b, ok) {
     for (const w of b.waiters) w(ok)
     b.waiters.clear()
   }
 
+  // ---------- what a killed gate left running ----------
+
+  const recordFile = (key) => path.join(pidDir, `${key}.json`)
+
+  /** `key`'s record, or null (none, or not one this code wrote). */
+  function readRecord(key) {
+    try {
+      const r = JSON.parse(fs.readFileSync(recordFile(key), 'utf8'))
+      return Number.isInteger(r?.pid) && r.pid > 1 && typeof r.lstart === 'string' && typeof r.command === 'string' ? r : null
+    } catch { return null }
+  }
+
+  const recordedKeys = () => {
+    try { return fs.readdirSync(pidDir).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)) } catch { return [] }
+  }
+
+  /** Remove `key`'s record, unless it is a later spawn's than `pid`'s. */
+  function forget(key, pid) {
+    if (!pidDir) return
+    const r = readRecord(key)
+    if (r && pid != null && r.pid !== pid) return
+    fs.rmSync(recordFile(key), { force: true })
+  }
+
+  /** Write a just-spawned backend down, as ps sees it. */
+  async function record(b, proc, port) {
+    if (!pidDir) return
+    const id = await processIdentity(proc.pid)
+    // Gone already, or being stopped: there is nothing to leave behind.
+    if (!id || b.proc !== proc || b.exited || b.stopping) return
+    writePrivateSync(recordFile(b.key), { pid: proc.pid, port, lstart: id.lstart, command: id.command })
+  }
+
+  /**
+   * What `rec` says about the process running now under its pid: 'orphan' —
+   * that very process (same start time and command), its gate gone (its
+   * parent is now launchd, pid 1) — 'owned' when a gate that is still running
+   * is its parent, or 'gone'.
+   */
+  async function standing(rec) {
+    const id = await processIdentity(rec.pid)
+    if (!id || id.lstart !== rec.lstart || id.command !== rec.command) return { is: 'gone' }
+    return id.ppid === 1 ? { is: 'orphan' } : { is: 'owned', by: id.ppid }
+  }
+
+  /** End a recorded backend whose gate is gone, and everything it started. */
+  async function endOrphan(key, rec) {
+    log(`[gate] backend "${key}": pid ${rec.pid}${rec.port ? ` (127.0.0.1:${rec.port})` : ''} was left running by a gate that was killed — ending it`)
+    const tree = treeOf(rec.pid, await processTable())
+    signalTree(tree, 'SIGTERM')
+    const deadline = Date.now() + stopGraceMs
+    while (Date.now() < deadline && [...tree.pids].some(alive)) await sleep(50)
+    if ([...tree.pids].some(alive)) signalTree(tree, 'SIGKILL')
+    forget(key, rec.pid)
+  }
+
+  /** At startup: end every recorded backend a killed gate left running, and
+   *  drop the records of ones that are gone. One still run by a live gate
+   *  (a second gate on the same home) is left alone, record and all. */
+  async function sweep() {
+    for (const key of recordedKeys()) {
+      const rec = readRecord(key)
+      const st = rec ? await standing(rec) : { is: 'gone' }
+      if (st.is === 'orphan') await endOrphan(key, rec)
+      else if (st.is === 'gone') forget(key, null)
+      else log(`[gate] backend "${key}" (pid ${rec.pid}) belongs to another gate that is still running (pid ${st.by}) — leaving it alone`)
+    }
+  }
+  const startup = pidDir ? sweep().catch((e) => log(`[gate] ending backends an earlier gate left running: ${e.message}`)) : Promise.resolve()
+
+  /**
+   * The fixed `port` is held. If the holder is a recorded backend whose gate
+   * is gone, end it and wait for the port; true once it is free. Otherwise
+   * false, with why in `why` (for the loud refusal).
+   */
+  async function reclaim(port) {
+    const pids = await listenerPids(port)
+    const who = pids?.length ? `pid ${pids.join(', ')}` : 'another process'
+    if (pidDir && pids?.length) {
+      for (const key of recordedKeys()) {
+        const rec = readRecord(key)
+        if (!rec || !pids.includes(rec.pid)) continue
+        const st = await standing(rec)
+        if (st.is === 'owned') return { ok: false, why: `${who}, the backend of another gate that is still running (pid ${st.by}) — quit that gate first` }
+        if (st.is !== 'orphan') continue
+        await endOrphan(key, rec)
+        const until = Date.now() + 2000
+        while (Date.now() < until) {
+          if (await portIsFree(port)) return { ok: true }
+          await sleep(50)
+        }
+      }
+    }
+    return { ok: false, why: `${who}, which no gate here started — stop it (kill ${pids?.[0] ?? '<pid>'}) and this one starts by itself` }
+  }
+
   async function launch(b) {
     if (b.stopping) return
     b.state = 'starting'
     b.timer = null
+    await startup
+    // The previous process under this key may still be on its way out.
+    if (stopping.has(b.key)) await stopping.get(b.key)
+    if (b.stopping) return
     let port
     try { port = b.spec.port ?? (await freePort()) } catch (e) { return crashed(b, `no free port: ${e.message}`) }
     if (b.stopping) return
-    // A fixed port (the owner's) that something already holds is said out
-    // loud, with who holds it — usually a Vite left behind by a gate that was
-    // killed outright. Spawning anyway would only fail on strictPort, and
-    // the leftover would keep answering in its place.
+    // A fixed port (the owner's) that something already holds: a backend a
+    // killed gate left there is ended (see the top); anything else is said
+    // out loud, with who holds it. Spawning anyway would only fail on
+    // strictPort, and the holder would keep answering in its place.
     if (b.spec.port != null && !(await portIsFree(port))) {
       if (b.stopping) return
-      const pids = await listenerPids(port)
-      const who = pids?.length ? `pid ${pids.join(', ')}` : 'another process'
-      return crashed(b, `cannot start: 127.0.0.1:${port} is already taken by ${who} — most likely a backend left behind by a gate that was killed. Stop it (kill ${pids?.[0] ?? '<pid>'}) and this one starts by itself`)
+      const r = await reclaim(port)
+      if (b.stopping) return
+      if (!r.ok) return crashed(b, `cannot start: 127.0.0.1:${port} is already taken by ${r.why}`)
     }
     b.port = port
     b.token = crypto.randomBytes(32).toString('base64url')
@@ -274,6 +423,7 @@ export function createSupervisor({
     b.startedAt = Date.now()
     proc.on('error', (e) => onExit(b, proc, null, null, `spawn failed: ${e.message}`))
     proc.on('exit', (code, signal) => onExit(b, proc, code, signal))
+    if (proc.pid) await record(b, proc, port).catch((e) => log(`[gate] backend "${b.key}": could not write down pid ${proc.pid}: ${e.message}`))
     b.lastTree = new Map()
     b.treeTimer = setInterval(async () => {
       const table = await processTable()
@@ -301,6 +451,7 @@ export function createSupervisor({
         }
         b.state = 'ready'
         b.readyAt = Date.now()
+        b.notReadySince = null
         log(`[gate] backend "${b.key}" ready on 127.0.0.1:${port}`)
         settleWaiters(b, true)
         return
@@ -335,6 +486,7 @@ export function createSupervisor({
     b.exited = true
     b.proc = null
     clearInterval(b.treeTimer)
+    if (proc.pid) forget(b.key, proc.pid)
     if (b.stopping) return
     reapLeftovers(b, b.lastTree).catch((e) => log(`[gate] backend "${b.key}": ending what it left running: ${e.message}`))
     crashed(b, why ?? `exited (${signal ?? `code ${code}`})`)
@@ -364,6 +516,7 @@ export function createSupervisor({
     if (b.readyAt && Date.now() - b.readyAt >= backoffMs.resetAfter) b.failures = 0
     b.failures += 1
     b.readyAt = null
+    b.notReadySince ??= Date.now()
     const delay = Math.min(backoffMs.initial * 2 ** (b.failures - 1), backoffMs.max)
     b.state = 'backoff'
     b.lastError = why
@@ -380,7 +533,7 @@ export function createSupervisor({
     ensure(spec) {
       let b = backends.get(spec.key)
       if (b) return view(b)
-      b = { key: spec.key, spec, state: 'starting', port: null, proc: null, exited: false, stopping: false, failures: 0, readyAt: null, timer: null, lastError: null, waiters: new Set() }
+      b = { key: spec.key, spec, state: 'starting', port: null, proc: null, exited: false, stopping: false, failures: 0, readyAt: null, notReadySince: Date.now(), timer: null, lastError: null, waiters: new Set() }
       backends.set(spec.key, b)
       launch(b)
       return view(b)
@@ -404,32 +557,20 @@ export function createSupervisor({
       })
     },
 
-    /** Stop one backend and everything it spawned. */
-    async stop(key) {
+    /** Stop one backend and everything it spawned. Resolves once it is gone
+     *  (a second call during a stop waits for the same one). */
+    stop(key) {
       const b = backends.get(key)
-      if (!b) return
+      if (!b) return stopping.get(key) ?? Promise.resolve()
       backends.delete(key)
-      b.stopping = true
-      b.state = 'stopped'
-      if (b.timer) clearTimeout(b.timer)
-      clearInterval(b.treeTimer)
-      settleWaiters(b, false)
-      const proc = b.proc
-      if (!proc || proc.exitCode != null || proc.signalCode != null) return
-      // The tree is read while Vite still holds it together: once Vite exits,
-      // a detached `claude` run is re-parented away and can no longer be found.
-      const tree = treeOf(proc.pid, await processTable())
-      signalTree(tree, 'SIGTERM')
-      const deadline = Date.now() + stopGraceMs
-      while (Date.now() < deadline && [...tree.pids].some(alive)) await new Promise((r) => setTimeout(r, 50))
-      // Whatever ignored TERM; anything Vite started during the grace period too.
-      if (proc.exitCode == null && proc.signalCode == null) for (const p of treeOf(proc.pid, await processTable()).pids) tree.pids.add(p)
-      signalTree(tree, 'SIGKILL')
-      log(`[gate] backend "${key}" stopped`)
+      const done = stopOne(b).finally(() => { if (stopping.get(key) === done) stopping.delete(key) })
+      stopping.set(key, done)
+      return done
     },
 
     async stopAll() {
       await Promise.all([...backends.keys()].map((k) => this.stop(k)))
+      await Promise.all([...stopping.values()])
     },
 
     /** Last resort from a synchronous process 'exit' handler. */
@@ -445,6 +586,31 @@ export function createSupervisor({
     keys: () => [...backends.keys()],
   }
 
+  /** The work of `stop`: TERM to the whole tree, KILL to whatever is left. */
+  async function stopOne(b) {
+    const key = b.key
+    b.stopping = true
+    b.state = 'stopped'
+    if (b.timer) clearTimeout(b.timer)
+    clearInterval(b.treeTimer)
+    settleWaiters(b, false)
+    const proc = b.proc
+    if (!proc || proc.exitCode != null || proc.signalCode != null) return
+    // The tree is read while Vite still holds it together: once Vite exits,
+    // a detached `claude` run is re-parented away and can no longer be found.
+    const tree = treeOf(proc.pid, await processTable())
+    signalTree(tree, 'SIGTERM')
+    const deadline = Date.now() + stopGraceMs
+    while (Date.now() < deadline && [...tree.pids].some(alive)) await sleep(50)
+    // Whatever ignored TERM; anything Vite started during the grace period too.
+    if (proc.exitCode == null && proc.signalCode == null) for (const p of treeOf(proc.pid, await processTable()).pids) tree.pids.add(p)
+    signalTree(tree, 'SIGKILL')
+    // Gone for certain — its port free, its record removed — before a
+    // launch waiting on this stop goes ahead.
+    await exited(proc, 2000)
+    log(`[gate] backend "${key}" stopped`)
+  }
+
   function view(b) {
     return {
       key: b.key,
@@ -457,6 +623,10 @@ export function createSupervisor({
       get token() { return b.token ?? null },
       get lastError() { return b.lastError },
       get failures() { return b.failures },
+      /** Since when it has been trying to start without being ready; null while ready. */
+      get notReadySince() { return b.notReadySince },
+      /** Where its output goes. */
+      logFile: path.join(logsDir, `${b.key}.log`),
     }
   }
 }

@@ -4,6 +4,7 @@
 // spawned down with it.
 
 import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -11,10 +12,11 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { validateConfig } from './config.mjs'
-import { backendSpec, createSupervisor, probe, viteCommand } from './supervisor.mjs'
+import { backendSpec, createSupervisor, freePort, portIsFree, probe, viteCommand } from './supervisor.mjs'
 import { CLIENT_ID, OWNER, TAILNET, tmpDir } from './testkit.mjs'
 
-const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-backend.mjs')
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
+const FAKE = path.join(FIXTURES, 'fake-backend.mjs')
 const fakeCommand = ({ port }) => ({ command: process.execPath, args: [FAKE, '--port', String(port)], cwd: path.dirname(FAKE) })
 const config = validateConfig({ googleClientId: CLIENT_ID, owner: OWNER, origins: ['http://localhost:38100', TAILNET], defaultDailyAgentRuns: 7 })
 
@@ -239,4 +241,155 @@ test('the real command is the checkout\'s own vite, loopback only, strict port',
   assert.equal(c.command, process.execPath)
   assert.deepEqual(c.args, ['/co/web/node_modules/vite/bin/vite.js', '--port', '40001', '--host', '127.0.0.1', '--strictPort'])
   assert.equal(c.cwd, '/co/web')
+})
+
+test('a restart on the owner\'s fixed port waits for the old process to be gone: no false "already taken", no backoff', async (t) => {
+  const home = await tmpDir(t)
+  const port = await freePort()
+  const { sup, logs } = supervise(t, path.join(home, 'logs'), { backoffMs: { initial: 1000, max: 1000, resetAfter: 60_000 } })
+  const spec = { key: 'owner', port, env: { PATH: process.env.PATH } }
+  sup.ensure(spec)
+  assert.equal(await sup.waitReady('owner', 5000), true)
+  const before = sup.get('owner').pid
+  // An edit to gate.json restarts the owner's backend; the browser's HMR
+  // client reconnects at once, which asks for the backend again while the
+  // old Vite still holds the port.
+  const stopped = sup.stop('owner')
+  const b = sup.ensure(spec)
+  assert.equal(await sup.waitReady('owner', 5000), true)
+  await stopped
+  assert.ok(!logs.some((m) => m.includes('already taken')), logs.join('\n'))
+  assert.equal(b.failures, 0, 'no backoff')
+  assert.notEqual(b.pid, before, 'a new process')
+  assert.equal((await getJson(b)).pid, b.pid)
+})
+
+test('each spawn is written down — pid, port, start time, command, mode 600 — and the record goes when it stops', async (t) => {
+  const home = await tmpDir(t)
+  const pidDir = path.join(home, 'backends')
+  const { sup } = supervise(t, path.join(home, 'logs'), { pidDir })
+  const spec = backendSpec({ key: 'beef00000001', owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH } })
+  const b = sup.ensure(spec)
+  assert.equal(await sup.waitReady(b.key, 5000), true)
+  const file = path.join(pidDir, 'beef00000001.json')
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.deepEqual(Object.keys(rec).sort(), ['command', 'lstart', 'pid', 'port'])
+  assert.equal(rec.pid, b.pid)
+  assert.equal(rec.port, b.port)
+  assert.equal(rec.command, `${process.execPath} ${FAKE} --port ${b.port}`)
+  assert.match(rec.lstart, /^\w{3} \w{3} +\d+ \d\d:\d\d:\d\d \d{4}$/)
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  assert.equal(fs.statSync(pidDir).mode & 0o777, 0o700)
+
+  // A crash: the record follows the new process.
+  const first = b.pid
+  await fetch(`http://127.0.0.1:${b.port}/crash`, { headers: { 'x-trail-backend-token': b.token } }).then((r) => r.text())
+  await until('the crash to be noticed', () => b.state !== 'ready')
+  assert.equal(await sup.waitReady(b.key, 5000), true)
+  await until('the new process to be written down', () => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pid === b.pid)
+  assert.notEqual(b.pid, first)
+
+  await sup.stop(b.key)
+  assert.equal(fs.existsSync(file), false, 'a clean stop leaves no record')
+})
+
+/** One column of `ps` for `pid`, or null once it is gone. */
+function ps(pid, column) {
+  try { return execFileSync('ps', ['-o', `${column}=`, '-ww', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return null }
+}
+
+/** Start the gate stand-in (fixtures/gate-standin.mjs) and wait for its
+ *  backends; everything it started is killed when the test ends, whatever
+ *  happens in between. */
+async function standInGate(t, { pidDir, logsDir, ownerPort, env = {} }) {
+  const gate = spawn(process.execPath, [path.join(FIXTURES, 'gate-standin.mjs'), pidDir, logsDir, String(ownerPort)], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } })
+  const pids = [gate.pid]
+  t.after(() => { for (const p of pids) try { process.kill(p, 'SIGKILL') } catch { /* gone */ } })
+  let err = ''
+  gate.stderr.on('data', (d) => { err += d })
+  const line = await new Promise((resolve, reject) => {
+    let out = ''
+    gate.stdout.on('data', (d) => { out += d; const m = out.match(/ready (\d+) (\d+)/); if (m) resolve(m) })
+    gate.on('exit', (code) => reject(new Error(`the stand-in gate exited (${code}): ${err}`)))
+  })
+  const [owner, friend] = [Number(line[1]), Number(line[2])]
+  pids.push(owner, friend)
+  return { gate, owner, friend, pids }
+}
+
+/** SIGKILL the stand-in, as Force Quit would; its backends live on, orphaned. */
+async function killOutright(standIn) {
+  const gone = new Promise((r) => standIn.gate.once('exit', r))
+  standIn.gate.kill('SIGKILL')
+  await gone
+  await until('its backends to be orphaned', () => ps(standIn.owner, 'ppid') === '1' && ps(standIn.friend, 'ppid') === '1')
+}
+
+test('a gate killed outright: the next one ends every backend it left running, detached runs too, and the owner starts on its port', async (t) => {
+  const home = await tmpDir(t)
+  const pidDir = path.join(home, 'backends')
+  const logsDir = path.join(home, 'logs')
+  const ownerPort = await freePort()
+  const runFile = path.join(home, 'run.pids')
+  const old = await standInGate(t, { pidDir, logsDir, ownerPort, env: { FAKE_DETACHED_PIDFILE: runFile } })
+  await until('the owner\'s detached run to be under way', () => fs.existsSync(runFile) && fs.readFileSync(runFile, 'utf8').includes(' '))
+  const [run, runChild] = fs.readFileSync(runFile, 'utf8').split(' ').map(Number)
+  old.pids.push(run, runChild)
+  await killOutright(old)
+  assert.ok(alive(old.owner) && alive(old.friend) && alive(run), 'left running, as a killed gate leaves them')
+
+  const { sup, logs } = supervise(t, logsDir, { pidDir, stopGraceMs: 300 })
+  const b = sup.ensure({ key: 'owner', port: ownerPort, env: { PATH: process.env.PATH } })
+  assert.equal(await sup.waitReady('owner', 8000), true, logs.join('\n'))
+  assert.notEqual(b.pid, old.owner)
+  assert.equal((await getJson(b)).pid, b.pid, 'the new backend answers on the owner\'s port')
+  for (const [what, pid] of [['the old owner backend', old.owner], ['the friend\'s, on a port nobody asked about', old.friend], ['the detached run, which ignores TERM', run], ['what it started', runChild]]) {
+    await until(`${what} to be gone`, () => !alive(pid))
+  }
+  assert.ok(logs.some((m) => m.includes(`pid ${old.owner} (127.0.0.1:${ownerPort}) was left running by a gate that was killed`)), logs.join('\n'))
+  assert.ok(!logs.some((m) => m.includes('already taken')), logs.join('\n'))
+  assert.equal(fs.existsSync(path.join(pidDir, 'f00d00000001.json')), false, 'the friend\'s record went with it')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(pidDir, 'owner.json'), 'utf8')).pid, b.pid, 'the owner\'s record is the new process')
+})
+
+test('the owner\'s port held by another gate\'s live backend is refused and left alone — and ended once that gate is killed', async (t) => {
+  const home = await tmpDir(t)
+  const pidDir = path.join(home, 'backends')
+  const logsDir = path.join(home, 'logs')
+  const ownerPort = await freePort()
+  const { sup, logs } = supervise(t, logsDir, { pidDir, stopGraceMs: 300, backoffMs: { initial: 100, max: 200, resetAfter: 60_000 } })
+  const other = await standInGate(t, { pidDir, logsDir, ownerPort })
+  const b = sup.ensure({ key: 'owner', port: ownerPort, env: { PATH: process.env.PATH } })
+  await until('the refusal', () => logs.some((m) => m.includes(`is already taken by pid ${other.owner}, the backend of another gate that is still running (pid ${other.gate.pid})`)))
+  await new Promise((r) => setTimeout(r, 300))
+  assert.ok(alive(other.owner), 'a gate that is still running keeps its backend')
+  assert.notEqual(b.state, 'ready')
+
+  await killOutright(other)
+  assert.equal(await sup.waitReady('owner', 8000), true, logs.join('\n'))
+  await until('the orphan to be gone', () => !alive(other.owner))
+  assert.equal((await getJson(b)).pid, b.pid)
+})
+
+test('a record that does not match the process now under its pid ends nothing: the holder is refused loudly and left alone', async (t) => {
+  const home = await tmpDir(t)
+  const pidDir = path.join(home, 'backends')
+  const port = await freePort()
+  // Something else on the port, with a record that names its pid and
+  // command but another start time (a pid the OS handed out again).
+  const holder = spawn(process.execPath, ['-e', `require('node:http').createServer((q, r) => r.end()).listen(${port}, '127.0.0.1'); setInterval(() => {}, 1000)`], { stdio: 'ignore' })
+  t.after(() => { try { holder.kill('SIGKILL') } catch { /* gone */ } })
+  await until('the holder to listen on the port', async () => !(await portIsFree(port)))
+  fs.mkdirSync(pidDir, { recursive: true })
+  const forged = { pid: holder.pid, port, lstart: 'Mon Jan  1 00:00:00 2024', command: ps(holder.pid, 'command') }
+  fs.writeFileSync(path.join(pidDir, 'owner.json'), JSON.stringify(forged))
+  const { sup, logs } = supervise(t, path.join(home, 'logs'), { pidDir })
+  await until('the stale record to be dropped at startup', () => !fs.existsSync(path.join(pidDir, 'owner.json')))
+  assert.ok(alive(holder.pid))
+  fs.writeFileSync(path.join(pidDir, 'owner.json'), JSON.stringify(forged))
+  const b = sup.ensure({ key: 'owner', port, env: { PATH: process.env.PATH } })
+  await until('the refusal', () => logs.some((m) => m.includes(`is already taken by pid ${holder.pid}, which no gate here started — stop it (kill ${holder.pid})`)))
+  assert.ok(alive(holder.pid), 'never signalled')
+  assert.notEqual(b.state, 'ready')
+  assert.match(b.lastError, /already taken by pid/)
 })
