@@ -63,6 +63,21 @@ test('the throttle: per client, a ceiling across clients, and it forgets after t
   assert.equal(th.take('a').ok, true, 'the window has passed')
 })
 
+test('the throttle\'s memory is bounded: a spray of refused clients adds nobody to it', () => {
+  let now = 0
+  const th = createThrottle({ limit: 1, globalLimit: 1, windowMs: 60_000, pruneAt: 50, clock: () => now })
+  assert.equal(th.take('first').ok, true)
+  for (let i = 0; i < 5000; i++) assert.equal(th.take(`10.0.${i >> 8}.${i & 255}`).ok, false)
+  assert.ok(th.size <= 50, `${th.size} clients remembered after 5000 refusals`)
+  // And clients let through are forgotten once their window empties.
+  const open = createThrottle({ limit: 1, globalLimit: 10_000, windowMs: 1000, pruneAt: 50, clock: () => now })
+  for (let i = 0; i < 5000; i++) { now += 1; open.take(`c${i}`) }
+  assert.ok(open.size <= 1001, `${open.size} remembered`)
+  now += 2000
+  for (let i = 0; i < 60; i++) open.take(`late${i}`)
+  assert.ok(open.size <= 60, `${open.size} remembered once the old windows emptied`)
+})
+
 test('client identity behind tailscale serve is the last X-Forwarded-For hop; elsewhere the peer', () => {
   const r = (remoteAddress, xff) => ({ socket: { remoteAddress }, headers: xff ? { 'x-forwarded-for': xff } : {} })
   assert.equal(clientKey(r('127.0.0.1', '1.2.3.4, 100.64.0.7')), '100.64.0.7', 'the hop tailscale appended, not a spoofed first entry')

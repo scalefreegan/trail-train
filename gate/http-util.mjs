@@ -99,8 +99,13 @@ export function clientKey(req) {
  * Sliding-window limiter: at most `limit` attempts per key per `windowMs`,
  * plus a ceiling across all keys so a spray from many addresses is bounded
  * too.
+ *
+ * Its memory is bounded whatever is thrown at it: a key is only added by an
+ * attempt that is let through (and at most `globalLimit` are, per window),
+ * never by a refusal, and keys whose window has emptied are dropped once
+ * there are more than `pruneAt`.
  */
-export function createThrottle({ limit = 10, globalLimit = 100, windowMs = 5 * 60_000, clock = Date.now } = {}) {
+export function createThrottle({ limit = 10, globalLimit = 100, windowMs = 5 * 60_000, pruneAt = 1000, clock = Date.now } = {}) {
   const hits = new Map()
   let all = []
   const prune = (arr, now) => arr.filter((t) => now - t < windowMs)
@@ -112,17 +117,17 @@ export function createThrottle({ limit = 10, globalLimit = 100, windowMs = 5 * 6
       const mine = prune(hits.get(key) ?? [], now)
       const full = mine.length >= limit ? mine : all.length >= globalLimit ? all : null
       if (full) {
-        hits.set(key, mine)
+        if (hits.has(key)) hits.set(key, mine)
         return { ok: false, retryAfterS: Math.max(1, Math.ceil((full[0] + windowMs - now) / 1000)) }
       }
       mine.push(now)
       all.push(now)
       hits.set(key, mine)
-      // Keys whose window has emptied are dropped, so the map tracks only
-      // recent clients.
-      if (hits.size > 1000) for (const [k, v] of hits) if (!prune(v, now).length) hits.delete(k)
+      if (hits.size > pruneAt) for (const [k, v] of hits) if (!prune(v, now).length) hits.delete(k)
       return { ok: true }
     },
+    /** How many clients it is keeping track of. */
+    get size() { return hits.size },
   }
 }
 
