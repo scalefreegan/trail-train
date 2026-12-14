@@ -35,6 +35,8 @@ export async function runStage(
   body: unknown,
   onEvent: (e: StageEvent) => void,
   signal: AbortSignal,
+  /** the server took the request and is working on it: not merely refused */
+  onAccepted?: () => void,
 ): Promise<Record<string, unknown>> {
   const res = await fetch(url, {
     method: "POST",
@@ -46,6 +48,7 @@ export async function runStage(
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     throw new Error((err as { error?: string }).error ?? `HTTP ${res.status}`);
   }
+  onAccepted?.();
   if (!res.body) throw new Error("the server sent no stream");
 
   const reader = res.body.getReader();

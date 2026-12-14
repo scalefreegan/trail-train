@@ -31,6 +31,7 @@ import { THEME_PRESET_NAMES } from "../themes/presets";
 import { ThemePreview } from "../themes/ThemePreview";
 import type { Course, RaceAidStation, RaceBlock, RaceConfig } from "./types";
 import type { NutritionConfig } from "./nutrition-config";
+import { addAgain, refusedUploads, singleUse } from "./uploads";
 import { cellStyle, friendlyFetchError, inputStyle, runStage, useDialog, type StageEvent, type StageRow, type StageState } from "./dialogChrome";
 
 
@@ -100,6 +101,8 @@ const NEW_RACE_DRAFT_KEY = "bc.newRaceDraft";
 type NewRaceDraft = {
   siteUrl: string; extraUrls: string; year: string; notes: string; themePreset: string;
   uploads: { name: string; path: string; bytes: number }[];
+  /** names of files a run used up, still to be added again */
+  usedUp?: string[];
 };
 const draftHasContent = (d: Pick<NewRaceDraft, "siteUrl" | "extraUrls" | "notes" | "uploads">): boolean =>
   Boolean(d.siteUrl.trim() || d.extraUrls.trim() || d.notes.trim() || d.uploads.length);
@@ -115,7 +118,7 @@ const readNewRaceDraft = (openAt: string | null): NewRaceDraft | null => {
     const d = JSON.parse(raw) as Partial<NewRaceDraft>;
     const normalized: NewRaceDraft = {
       siteUrl: d.siteUrl ?? "", extraUrls: d.extraUrls ?? "", year: d.year ?? String(new Date().getFullYear() + 1),
-      notes: d.notes ?? "", themePreset: d.themePreset ?? "", uploads: d.uploads ?? [],
+      notes: d.notes ?? "", themePreset: d.themePreset ?? "", uploads: d.uploads ?? [], usedUp: d.usedUp ?? [],
     };
     return draftHasContent(normalized) ? normalized : null;
   } catch {
@@ -190,6 +193,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
     ?? (parentSlug ? `Entered as a tune-up inside the ${parentSlug} block.` : ""));
   const [themePreset, setThemePreset] = useState<string>(() => readNewRaceDraft(openAt)?.themePreset ?? "");
   const [uploads, setUploads] = useState<{ name: string; path: string; bytes: number }[]>(() => readNewRaceDraft(openAt)?.uploads ?? []);
+  const [usedUp, setUsedUp] = useState<string[]>(() => readNewRaceDraft(openAt)?.usedUp ?? []);
   const [uploading, setUploading] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState(() => readNewRaceDraft(openAt) !== null);
 
@@ -232,11 +236,11 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   useEffect(() => {
     if (openAt !== null) return;
     try {
-      const draft: NewRaceDraft = { siteUrl, extraUrls, year, notes, themePreset, uploads };
+      const draft: NewRaceDraft = { siteUrl, extraUrls, year, notes, themePreset, uploads, usedUp };
       if (draftHasContent(draft)) localStorage.setItem(NEW_RACE_DRAFT_KEY, JSON.stringify(draft));
       else localStorage.removeItem(NEW_RACE_DRAFT_KEY);
     } catch { /* private browsing / storage disabled — best-effort only */ }
-  }, [openAt, siteUrl, extraUrls, year, notes, themePreset, uploads]);
+  }, [openAt, siteUrl, extraUrls, year, notes, themePreset, uploads, usedUp]);
 
   // The fix for round 1's data-loss bug (D8, above) had no escape hatch of
   // its own — ESC, backdrop, CANCEL and even a reload all now RESTORE a
@@ -248,7 +252,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   const hasDraftContent = draftHasContent({ siteUrl, extraUrls, notes, uploads });
   const discardDraft = () => {
     setSiteUrl(""); setExtraUrls(""); setYear(String(new Date().getFullYear() + 1));
-    setNotes(""); setThemePreset(""); setUploads([]);
+    setNotes(""); setThemePreset(""); setUploads([]); setUsedUp([]);
     setRestoredDraft(false); // otherwise the "restored your unsent form" copy outlives the form it described
     try { localStorage.removeItem(NEW_RACE_DRAFT_KEY); } catch { /* best-effort */ }
   };
@@ -268,6 +272,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
         const saved = body as { name: string; path: string; bytes: number };
         setUploads((prev) => [...prev.filter((u) => u.path !== saved.path), saved]);
+        setUsedUp((prev) => prev.filter((n) => n !== saved.name));
       }
     } catch (e) {
       setError(friendlyFetchError(e));
@@ -304,6 +309,13 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
       setStageWarnings((p) => [...p, { stage, message: warnings.join(" · ") }]);
     };
 
+    let accepted = false;
+    const drop = (gone: typeof uploads) => {
+      if (gone.length === 0) return;
+      setUploads((prev) => prev.filter((u) => !gone.some((g) => g.path === u.path)));
+      setUsedUp(gone.map((g) => g.name));
+    };
+
     try {
       mark("intake", "running");
       const intake = await runStage("/api/race-intake", {
@@ -312,7 +324,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         year: year.trim(),
         uploads: uploads.map((u) => ({ name: u.name, path: u.path })),
         notes: notes.trim(),
-      }, events("intake"), ctrl.signal);
+      }, events("intake"), ctrl.signal, () => { accepted = true; });
       mark("intake", "done");
       const made = String(intake.slug ?? "");
       if (!made) throw new Error("the intake finished without naming a folder");
@@ -353,7 +365,11 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         for (const s of STAGES) if (next[s.id] === "pending") next[s.id] = "skipped";
         return next;
       });
-      setRunError(friendlyFetchError(e));
+      const message = friendlyFetchError(e);
+      const refused = refusedUploads(message, uploads);
+      setRunError(refused.length ? addAgain(refused.map((u) => u.name)) : message);
+      // used up by this run, whatever broke: a retry has to be given them again
+      drop(accepted ? uploads.filter(singleUse) : refused);
     } finally {
       setRunning(false);
       abortRef.current = null;
@@ -489,6 +505,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
                       ))}
                     </ul>
                   )}
+                  {usedUp.length > 0 && <p role="status" style={{ fontSize: 11, color: "var(--lamp)", margin: "8px 0 0", lineHeight: 1.45 }}>{addAgain(usedUp)}</p>}
                   {error && <p style={{ fontSize: 11, color: "var(--ember)", margin: "8px 0 0", lineHeight: 1.45 }}>{error}</p>}
                   <Hint>a runner's manual whose aid chart is an image is rendered to page images and transcribed — that is the case this pipeline was built for</Hint>
                 </div>
