@@ -74,20 +74,29 @@ test('the coach says what it needs before the first sync, and flags nothing it c
   await mockGate(page)
   await page.goto(`${base}/`)
   await expect(page.locator('#coach-input')).toBeVisible()
-  await expect(page.locator('aside')).not.toContainText(/behind block plan/i)
   await page.locator('#coach-input').fill('how does this week look?')
   await page.locator('#coach-input').press('Enter')
   await expect(page.getByText(
     'The coach needs your training first: connect Strava in Settings → Connections, then resync from the top bar.',
   )).toBeVisible()
-  await expect(page.locator('aside')).not.toContainText(/sync:strava|npm run|strava\.json/)
+  const rail = page.locator('aside')
+  await expect(rail).not.toContainText(/sync:strava|npm run|strava\.json/)
+  // asked once everything the rail reads has answered (the readout's own
+  // "awaiting" state is the last of them), so an absent flag is not just early
+  await expect(rail).toContainText('No agent readout for this snapshot yet')
+  await expect(page.locator('header').first().locator('.sync-status')).toHaveText(/synced/)
+  await expect(rail).not.toContainText(/behind block plan/i)
 })
 
 test('a session the gate ends goes to sign-in when the live connection drops, without a click', async ({ page }) => {
   // What the gate does to a person taken off the list: it closes the page's
   // HMR socket and refuses Vite's reconnect pings. The ping is refused here by
   // pointing it at a closed port; the socket is kept so the test can close it.
+  // Vite pings from a SharedWorker when it can, out of reach of this patch,
+  // and the real server would answer it (Vite then reloads, and the reload
+  // signs out on its own) — so there is none, as if the ping were refused.
   await page.addInitScript(() => {
+    Object.defineProperty(window, 'SharedWorker', { value: undefined, configurable: true })
     const Real = window.WebSocket
     window.WebSocket = class extends Real {
       constructor(url: string | URL, protocols?: string | string[]) {
