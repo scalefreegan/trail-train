@@ -178,7 +178,8 @@ function realFile(p: string): string | null {
 const deniedName = (p: string): boolean =>
   /^\.env/.test(path.basename(p)) || /\.(crt|pem|key|p12|pfx|cer|der)$/i.test(p) ||
   ['.npmrc', '.yarnrc.yml'].includes(path.basename(p)) || p.split(path.sep).includes('.git')
-/** Where a friend's own static files are served from (`publicDir` below). */
+/** Where a friend's own static files are served from: `publicDir` below,
+    which spells the same path out (scripts/project-root.test.mjs pins it). */
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'web', 'public')
 
 /**
@@ -3930,7 +3931,7 @@ export default defineConfig({
   // Playwright run pointed at a temp root would still serve the developer's
   // real snapshots to the page. Identical to vite's default (<root>/public)
   // whenever the variable is unset.
-  publicDir: PUBLIC_DIR,
+  publicDir: path.join(PROJECT_ROOT, 'web', 'public'),
   // A friend's backend has its own dependency cache (TRAIL_VITE_CACHE_DIR,
   // above); everyone else keeps Vite's default.
   ...(VITE_CACHE_DIR ? { cacheDir: VITE_CACHE_DIR } : {}),
