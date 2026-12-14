@@ -19,7 +19,7 @@ export const injectedGated = (): boolean | undefined =>
 
 async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
   return (await r.json()) as T;
 }
 
