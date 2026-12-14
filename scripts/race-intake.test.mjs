@@ -1022,3 +1022,24 @@ test("POST /api/races is registered before the race list it shares a prefix with
   assert.ok(/crossSiteBlocked\(req, res\)/.test(body[1]), "the quick-create endpoint must refuse cross-site callers");
   assert.ok(/insideSafeRoot\(gpxPath\)/.test(body[1]), "the uploaded GPX path must be re-checked");
 });
+
+test("a friend's intake that hits an existing race says so without a file path", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-friend-"));
+  const before = process.env.TRAIL_SECRETS_HOME;
+  t.after(async () => {
+    if (before === undefined) delete process.env.TRAIL_SECRETS_HOME;
+    else process.env.TRAIL_SECRETS_HOME = before;
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(tmp, "races", "cinder-cone-50k-2027"), { recursive: true });
+  await fs.writeFile(path.join(tmp, "races", "cinder-cone-50k-2027", "race.json"), "{}");
+  const run = () => runIntake({ root: tmp, siteUrl: DEAD_SITE, year: 2027, slugHint: "cinder-cone-50k-2027", runAgent: cannedAgent({}) })
+    .then(() => null, (e) => e.message);
+
+  delete process.env.TRAIL_SECRETS_HOME;
+  assert.match(await run(), /^races\/cinder-cone-50k-2027\/race\.json already exists/, "the owner is told the file");
+  process.env.TRAIL_SECRETS_HOME = path.join(tmp, "secrets"); // what makes a backend a friend's
+  const said = await run();
+  assert.match(said, /a race called "cinder-cone-50k-2027" already exists/);
+  assert.doesNotMatch(said, /races\/|race\.json|refresh: true/);
+});

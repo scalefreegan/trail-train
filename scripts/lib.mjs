@@ -186,3 +186,7 @@ export async function scratchDir(root = projectRoot()) {
 export const keptReplyNote = (where) => (isFriendBackend()
   ? `(the agent's reply was kept — if this keeps happening, ${ASK_OWNER})`
   : `(raw agent output saved to ${where})`);
+
+/** How an error names a file of a race: by its path under the project, for
+ *  whoever can open it; for a friend, who cannot, as "this race". */
+export const raceFileRef = (slug, file = "race.json") => (isFriendBackend() ? "this race" : `races/${slug}/${file}`);
