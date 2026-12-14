@@ -257,6 +257,36 @@ function gatedFlag(): Plugin {
   }
 }
 
+/* A snapshot the dashboard fetches (/strava.json, /oura.json, /coach.json,
+   /state.json, …) that has not been written yet is a 404. Without this, Vite's
+   SPA fallback answered it with index.html and a 200, and every loader
+   reached "not synced yet" through a JSON parse error instead of a status —
+   which is all a new person's backend ever answers before their first sync.
+   Only top-level *.json, and only what nothing else answered: registered
+   last, after the routes that serve /course.json, /crew-base.json and
+   /nutrition.json from the race folder. A file that is there is left to
+   Vite's static serving, as before. */
+function missingSnapshot404(): Plugin {
+  return {
+    name: 'trail-train-missing-snapshot-404',
+    apply: 'serve',
+    configureServer(server) {
+      const publicDir = server.config.publicDir
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') { next(); return }
+        const p = (req.url ?? '/').split(/[?#]/)[0]
+        if (!/^\/[^/\\]+\.json$/i.test(p)) { next(); return }
+        let name: string
+        try { name = decodeURIComponent(p.slice(1)) } catch { next(); return }
+        if (!publicDir || /[/\\\0]/.test(name) || fs.existsSync(path.join(publicDir, name))) { next(); return }
+        res.statusCode = 404
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ error: `${name} has not been written yet` }))
+      })
+    },
+  }
+}
+
 /* Where /api/race-intake/upload saves, and the only places a request may
    name a file for the server to copy (raceCreateApi, raceRefreshApi,
    raceIntakeApi). The owner's: os.tmpdir() as always, plus /tmp and the
@@ -3807,10 +3837,12 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
+  // missingSnapshot404 is last on purpose: a root-level *.json nobody above
+  // answered, and that is not in publicDir, is a 404 (see its note).
   // backendToken guards the HTTP server itself (see its note); friendStaticGuard
   // is the first middleware: on a friend's backend it has to see every request
   // before any other plugin's or Vite's own (see its note).
-  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi(), missingSnapshot404()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a

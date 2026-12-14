@@ -434,8 +434,15 @@ export function StateProvider({ children }: { children: React.ReactNode }) {
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     fetch(`/state.json?t=${Date.now()}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`))))
-      .then((d) => { setData(d); setMissing(false); })
+      .then((r) => {
+        // not written yet (a new person's root): missing, which is no failure
+        if (r.status === 404) return null;
+        return r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`));
+      })
+      .then((d) => {
+        if (d === null) { setMissing(true); return; }
+        setData(d); setMissing(false);
+      })
       .catch((e) => {
         console.warn(`[state] /state.json fetch failed: ${(e as Error).message}`);
         setMissing(true);
