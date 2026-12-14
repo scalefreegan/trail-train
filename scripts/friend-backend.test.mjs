@@ -103,6 +103,7 @@ async function startVite(checkout, spec, port) {
   return { proc, log: () => log, stop: () => { try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ } } };
 }
 
+let friendEditor, ownerEditor, oldUpload;
 let tmp, checkout, friendRoot, friendSecrets, friendCacheDir, friend, owner, sharedTmpFile;
 
 test.before(async () => {
@@ -129,7 +130,7 @@ test.before(async () => {
     PATH: process.env.PATH,
     HOME: ownerHome,
     TMPDIR: os.tmpdir(),
-    // if /__open-in-editor were ever reached, it must open nothing
+    // replaced by a recording stub below; never a real editor
     LAUNCH_EDITOR: "true",
     EDITOR: "true",
     TRAIL_FAKE_SYNC: "1",
@@ -140,8 +141,25 @@ test.before(async () => {
   // the gate gives each friend's backend its own dep cache in their root
   assert.ok(friendSpec.env.TRAIL_VITE_CACHE_DIR?.startsWith(friendRoot + path.sep), "backendSpec sets TRAIL_VITE_CACHE_DIR");
   friendCacheDir = friendSpec.env.TRAIL_VITE_CACHE_DIR;
+  // A stand-in editor per backend: it only writes down what it was asked to
+  // open. Nothing on this machine is ever launched.
+  const recorder = async (name) => {
+    const log = path.join(tmp, `${name}-editor.log`);
+    const bin = path.join(tmp, `${name}-editor.sh`);
+    await fs.writeFile(bin, `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
+    return { log, bin };
+  };
+  friendEditor = await recorder("friend");
+  ownerEditor = await recorder("owner");
+  friendSpec.env.LAUNCH_EDITOR = friendEditor.bin;
+  // an upload from two hours ago, to be swept at startup
+  oldUpload = path.join(friendRoot, ".trail", "uploads", "trail-train-intake-upload-old");
+  await fs.mkdir(oldUpload, { recursive: true });
+  await fs.writeFile(path.join(oldUpload, "old.txt"), "left behind");
+  const then = new Date(Date.now() - 2 * 3600_000);
+  await fs.utimes(oldUpload, then, then);
   // the ungated app, as `npm run dev` starts it: no TRAIL_* at all
-  const ungatedEnv = { ...baseEnv };
+  const ungatedEnv = { ...baseEnv, LAUNCH_EDITOR: ownerEditor.bin };
   delete ungatedEnv.TRAIL_FAKE_SYNC;
   delete ungatedEnv.TRAIL_FAKE_AGENT;
   const ungatedSpec = { env: ungatedEnv };
@@ -232,7 +250,10 @@ test("the ungated app is unchanged: no gated flag, its own snapshots at /", asyn
 test("a friend's uploads land in their root, and the server reads uploads from nowhere else", async () => {
   const up = await raw(friend.port, "POST", "/api/race-intake/upload", { body: "aid chart", headers: { "x-filename": "manual.txt" } });
   assert.equal(up.status, 200, up.body);
-  const saved = JSON.parse(up.body).path;
+  const sent = JSON.parse(up.body).path;
+  assert.match(sent, /^\.trail\/uploads\/[^/]+\/manual\.txt$/, "relative to their root");
+  assert.ok(!up.body.includes(tmp), up.body);
+  const saved = path.join(friendRoot, sent);
   assert.ok(realpathSync(saved).startsWith(path.join(friendRoot, ".trail", "uploads") + path.sep), saved);
 
   // A slug that cannot be valid: a request that gets PAST the uploads check
@@ -241,7 +262,7 @@ test("a friend's uploads land in their root, and the server reads uploads from n
     body: JSON.stringify({ site_url: "https://example.invalid/", year: "2027", uploads: [{ path: uploadPath }], slug: "NOT A SLUG" }),
     headers: { "content-type": "application/json" },
   });
-  const ok = await intake(saved);
+  const ok = await intake(sent);
   assert.equal(ok.status, 400);
   assert.doesNotMatch(ok.body, /uploads\[\]\.path/, "its own upload passes the uploads check");
 
@@ -249,12 +270,14 @@ test("a friend's uploads land in their root, and the server reads uploads from n
   const missing = await intake(path.join(friendRoot, ".trail", "uploads", "nope.txt"));
   for (const r of [forbidden, missing]) {
     assert.equal(r.status, 400);
-    assert.match(r.body, /uploads\[\]\.path must be a file from \/api\/race-intake\/upload: /);
+    assert.match(r.body, /uploads\[\]\.path must be a file from \/api\/race-intake\/upload: .*add the file again/);
+    assert.ok(!r.body.includes(friendRoot) && !r.body.includes(checkout), r.body);
     assert.doesNotMatch(r.body, /inside the project/);
   }
+  const unpathed = (r) => JSON.parse(r.body).error.replace(/: .* — /, ": <p> — ");
   assert.equal(
-    JSON.parse(forbidden.body).error.replace(sharedTmpFile, "<p>"),
-    JSON.parse(missing.body).error.replace(path.join(friendRoot, ".trail", "uploads", "nope.txt"), "<p>"),
+    unpathed(forbidden),
+    unpathed(missing),
     "a forbidden file and a missing one get the same answer",
   );
 });
@@ -270,4 +293,94 @@ test("a resync step that does nothing is not reported done (coach, through the r
   assert.match(logs, /computing facts from snapshots/, `coach's main() must really run:\n${r.body.slice(0, 1500)}`);
   assert.equal(coach[0], "start");
   assert.ok(["done", "error"].includes(coach[1]), coach.join(","));
+});
+
+// Verifier: on a friend's backend, GET /__OPEN-IN-EDITOR?file=/etc/hosts (and
+// every spelling below) with LAUNCH_EDITOR recording — it records nothing.
+test("a friend cannot make the owner's Mac open a file in an editor, however the route is spelled", async () => {
+  const file = path.join(checkout, "web", "public", "strava.json");
+  const routes = [
+    "/__open-in-editor", "/__OPEN-IN-EDITOR", "/__Open-In-Editor", "/__open-in-editor/", "/__open-in-editor/x",
+    "/__open-in-editor.x", "/__OPEN-IN-EDITOR.json", "//__open-in-editor", "/./__open-in-editor", "/x/../__open-in-editor",
+    "/__open-in-editor%2e", "/__open-in-editor%2F", "/%5F%5Fopen-in-editor", "/__open%2Din%2Deditor", "/%5f%5fOPEN-in-editor",
+    "http://x/__open-in-editor", "HTTP://X/__OPEN-IN-EDITOR", "http://x/__open-in-editor.x", "http://u@x:1/__Open-In-Editor/",
+    "http://x/%5F%5Fopen-in-editor", "/__open-in-editor;x", "/@fs/__open-in-editor",
+  ];
+  for (const route of routes) {
+    for (const method of ["GET", "POST"]) {
+      for (const target of [file, `${file}:1:1`, encodeURIComponent(file)]) {
+        await raw(friend.port, method, `${route}?file=${target}`);
+      }
+    }
+  }
+  // the owner's backend keeps the route — which also proves the recorder records
+  await raw(owner.port, "GET", `/__OPEN-IN-EDITOR.x?file=${file}`);
+  const read = (p) => fs.readFile(p, "utf8").catch(() => "");
+  const deadline = Date.now() + 10_000;
+  while (!(await read(ownerEditor.log)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  assert.match(await read(ownerEditor.log), /strava\.json/, "the owner's editor route works as before");
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(await read(friendEditor.log), "", "no friend request launched the editor");
+});
+
+const exists = (p) => fs.access(p).then(() => true, () => false);
+const uploadAs = async (name, body) => {
+  const r = await raw(friend.port, "POST", "/api/race-intake/upload", { body, headers: { "x-filename": name } });
+  return { status: r.status, ...JSON.parse(r.body) };
+};
+const postJson = (route, body) => raw(friend.port, "POST", route, { body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+const gone = async (p) => {
+  const deadline = Date.now() + 10_000;
+  while (await exists(p) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  return !(await exists(p));
+};
+
+// Verifier: upload as a friend, run the intake (or add a tune-up) with it,
+// then look in <root>/.trail/uploads — it is gone, whether the run worked or not.
+test("a friend's upload is deleted once the request that used it is over, and old ones are swept at startup", async () => {
+  assert.equal(await exists(oldUpload), false, "the two-hour-old upload went at startup");
+
+  const manual = await uploadAs("manual.txt", "aid chart");
+  const other = await uploadAs("other.txt", "not used by the run");
+  const manualDir = path.join(friendRoot, path.dirname(manual.path));
+  const intake = await postJson("/api/race-intake", { site_url: "http://127.0.0.1:1/", year: "2027", uploads: [{ path: manual.path }] });
+  assert.equal(intake.status, 200, intake.body);
+  assert.match(intake.body, /event: done/);
+  assert.ok(await gone(manualDir), "used upload removed");
+  assert.ok(await exists(path.join(friendRoot, other.path)), "an unused one stays");
+
+  // a create that fails (no such parent) still used its upload
+  const gpx = await uploadAs("course.gpx", "<gpx></gpx>");
+  const made = await postJson("/api/races", { name: "Tune", date: "2027-05-01", distance_mi: 10, gain_ft: 100, parent_slug: "no-such-race", gpx: { path: gpx.path } });
+  assert.ok(made.status >= 400, made.body);
+  assert.ok(await gone(path.join(friendRoot, path.dirname(gpx.path))), "removed after a failed create");
+});
+
+// Verifier: fill a friend's .trail/uploads to 256 MB, then upload — 413.
+test("a friend's uploads are capped in total", async () => {
+  const big = path.join(friendRoot, ".trail", "uploads", "trail-train-intake-upload-big");
+  await fs.rm(path.dirname(big), { recursive: true, force: true }); // only what is planted here counts
+  await fs.mkdir(big, { recursive: true });
+  await fs.writeFile(path.join(big, "big.pdf"), "");
+  await fs.truncate(path.join(big, "big.pdf"), 256 * 1024 * 1024 - 4); // sparse
+  try {
+    const over = await uploadAs("more.txt", "12345678");
+    assert.equal(over.status, 413);
+    assert.match(over.error, /uploads are full \(256 MB/);
+    assert.equal((await uploadAs("fits.txt", "1234")).status, 200);
+  } finally {
+    await fs.rm(big, { recursive: true, force: true });
+  }
+});
+
+// Verifier: on a friend's backend, GET /@fs/etc/hosts — Vite's 403 page lists
+// its allowlist; no absolute path of the owner's may be in it.
+test("what a friend is told never names the owner's paths", async () => {
+  for (const p of ["/@fs/etc/hosts", `/api/races/nope/refresh`]) {
+    const r = await raw(friend.port, "GET", p);
+    assert.ok(!r.body.includes(tmp), `${p}: ${r.body.slice(0, 900)}`);
+  }
+  const echoed = await postJson("/API/race-intake", { site_url: "https://example.invalid/", year: "2027", uploads: [{ path: `${checkout}/x.pdf` }] });
+  assert.equal(echoed.status, 400);
+  assert.ok(!echoed.body.includes(tmp) && echoed.body.includes("(app)/x.pdf"), echoed.body);
 });

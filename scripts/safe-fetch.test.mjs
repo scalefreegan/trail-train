@@ -13,6 +13,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 
 import { fetchPublic, isPublicAddress } from "./safe-fetch.mjs";
 
@@ -63,6 +64,29 @@ test("a friend's fetch cannot reach loopback — by IP, by name, or as IPv6 — 
     });
     assert.equal(hits, 1);
   } finally {
+    srv.close();
+  }
+});
+
+// Verifier: on a friend's backend, run the intake against a site that never
+// answers — the fetch step must say "timed out after 20s".
+test("a friend's fetch timeout is a TimeoutError, like plain fetch — before the headers and during the body", async () => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/slow-body") { res.writeHead(200); res.write("start"); }
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+  const check = net.BlockList.prototype.check;
+  net.BlockList.prototype.check = () => false; // let the loopback stand in for a public host
+  try {
+    await withEnv({ TRAIL_SECRETS_HOME: "/x/users/ab12cd/secrets" }, async () => {
+      for (const p of ["/hung", "/slow-body"]) {
+        await assert.rejects(fetchPublic(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(200) }), { name: "TimeoutError" }, p);
+      }
+    });
+  } finally {
+    net.BlockList.prototype.check = check;
+    srv.closeAllConnections();
     srv.close();
   }
 });

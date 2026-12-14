@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
 import { agentSpawn, ASK_OWNER, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
+import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, pathScrubber, removeUpload, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -195,9 +196,9 @@ function backendToken(): Plugin {
    request whose path names the owner's data — however it is spelled — is a
    404 before Vite resolves it, and so is a path with a `..` segment (no page
    of the app asks for one; through the root's `web/src` symlink, `src/..` is
-   the checkout's web/, not the friend's). Also closes Vite's
-   /__open-in-editor, which would open any file named in its query in an
-   editor on the owner's Mac. Not registered at all for the owner. */
+   the checkout's web/, not the friend's). Also removes Vite's
+   /__open-in-editor route, and keeps the owner's absolute paths out of what
+   a friend is answered. Not registered at all for the owner. */
 function friendStaticGuard(): Plugin {
   return {
     name: 'trail-train-friend-static-guard',
@@ -205,17 +206,38 @@ function friendStaticGuard(): Plugin {
     configureServer(server) {
       if (!FRIEND) return
       const owner = OWNER_DATA.flatMap((d) => [d, realOrSelf(d)])
+      /* The owner's absolute paths, replaced in everything that reports
+         something: the API, the generated data files and any error page
+         (Vite's 403 lists its whole allowlist). Not in modules, whose
+         /@fs/ imports are how the page loads. */
+      const scrub = pathScrubber(ownerPathLabels(PROJECT_ROOT, CHECKOUT))
       server.middlewares.use((req, res, next) => {
+        scrubResponse(req, res, scrub)
         const notFound = () => { res.statusCode = 404; res.end('not found') }
         let p: string
         try { p = decodeURIComponent((req.url ?? '/').split(/[?#]/)[0]) } catch { notFound(); return }
         if (/(^|[/\\])\.\.([/\\]|$)/.test(p) || p.includes('\\') || p.includes('\0')) { notFound(); return }
         const clean = path.posix.normalize(p)
+        // (the route itself is removed below; this keeps its plain spelling a 404)
         if (clean === '/__open-in-editor' || clean.startsWith('/__open-in-editor/')) { notFound(); return }
         const fsPath = clean.startsWith('/@fs/') ? clean.slice('/@fs'.length) : path.join(__dirname, clean)
         if (owner.some((d) => isInside(fsPath, d)) || /^\.env/.test(path.basename(fsPath))) { notFound(); return }
         next()
       })
+      /* Vite's own /__open-in-editor opens whatever file its query names, in
+         an editor on the owner's Mac. Matching URLs cannot close it: connect
+         matches the mount case-insensitively, takes a `.` suffix and reads
+         absolute-form targets. So the route is removed — in the post hook,
+         which runs after Vite has added it. Not finding it means Vite
+         changed how it mounts it: refuse to start rather than serve it. */
+      return () => {
+        const stack = server.middlewares.stack
+        let removed = 0
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].route.toLowerCase() === '/__open-in-editor') { stack.splice(i, 1); removed++ }
+        }
+        if (!removed) throw new Error('[dev-api] friend backend: could not find /__open-in-editor to remove')
+      }
     },
   }
 }
@@ -243,7 +265,7 @@ function gatedFlag(): Plugin {
    and other people's files. */
 function uploadDir(projectRoot: string): string {
   if (!FRIEND) return os.tmpdir()
-  const dir = path.join(projectRoot, '.trail', 'uploads')
+  const dir = friendUploadDir(projectRoot)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
 }
@@ -261,6 +283,19 @@ function uploadReadable(projectRoot: string): (p: string) => boolean {
     return roots.some((root) => real === root || real.startsWith(root + path.sep))
   }
 }
+
+/* A friend's upload paths are relative to their root (the absolute one is
+   under the owner's home); the owner's are absolute, as always. */
+const resolveUpload = (projectRoot: string, p: string): string => (FRIEND ? path.resolve(projectRoot, p) : p)
+/** A friend's upload is deleted once the request that used it is over,
+    however it ended: the intake has its own copy by then. The owner's stay
+    in os.tmpdir(), which the OS cleans. */
+function discardUploads(projectRoot: string, paths: readonly string[]): void {
+  if (!FRIEND) return
+  for (const p of paths) removeUpload(uploadDir(projectRoot), p)
+}
+/** What a friend is told about a path that is not (or no longer) an upload. */
+const USED_UPLOAD = FRIEND ? ' — an upload is deleted once it has been used; add the file again' : ''
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -2002,16 +2037,17 @@ function raceCreateApi(): Plugin {
         /* The upload's path, checked twice: the shape here, the safe roots
            below — neither alone keeps this from becoming a file-copy API. */
         const rawGpx = body.gpx as { path?: unknown } | string | undefined
-        const gpxPath = typeof rawGpx === 'string'
+        const sentGpx = typeof rawGpx === 'string'
           ? rawGpx
           : typeof rawGpx?.path === 'string' ? rawGpx.path : null
+        const gpxPath = sentGpx ? resolveUpload(projectRoot, sentGpx) : null
         if (gpxPath) {
           if (path.extname(gpxPath).toLowerCase() !== '.gpx') {
             json(res, 415, { error: 'gpx: a .gpx file from /api/race-intake/upload is expected' })
             return
           }
           if (!insideSafeRoot(gpxPath)) {
-            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${gpxPath}` })
+            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${sentGpx}${USED_UPLOAD}` })
             return
           }
         }
@@ -2038,6 +2074,9 @@ function raceCreateApi(): Plugin {
           if (status === 500) console.error(`[race-create] ${(e as Error).message}`)
           json(res, status, { error: (e as Error).message })
           return
+        } finally {
+          // the race folder has its own course.gpx; the build reads that one
+          if (gpxPath) discardUploads(projectRoot, [gpxPath])
         }
 
         // The folder is already valid and already answers the switcher; the
@@ -3132,11 +3171,12 @@ function raceRefreshApi(): Plugin {
         for (const u of Array.isArray(body.uploads) ? body.uploads : []) {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
-          if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}` })
+          const file = resolveUpload(projectRoot, up.path)
+          if (!insideSafeRoot(file)) {
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}${USED_UPLOAD}` })
             return
           }
-          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
+          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: file })
         }
         const siteUrl = typeof body.site_url === 'string' && /^https?:\/\/\S+$/i.test(body.site_url.trim())
           ? body.site_url.trim()
@@ -3201,6 +3241,7 @@ function raceRefreshApi(): Plugin {
           send('error', { message })
           send('done', { ok: false, error: message })
         } finally {
+          discardUploads(projectRoot, uploads.map((u) => u.path))
           releaseSlugLock(slug)
           clearInterval(hb)
           if (!res.writableEnded) res.end()
@@ -3289,6 +3330,9 @@ function raceIntakeApi(): Plugin {
         res.end(JSON.stringify(payload))
       }
 
+      // Uploads nothing ever used (a closed dialog, a killed backend).
+      if (FRIEND) sweepUploads(uploadDir(projectRoot))
+
       // Registered BEFORE /api/race-intake: connect matches by prefix in
       // registration order, so the intake handler never sees an upload.
       server.middlewares.use('/api/race-intake/upload', async (req, res) => {
@@ -3310,10 +3354,18 @@ function raceIntakeApi(): Plugin {
         try {
           // One dir per upload: two manuals named manual.pdf must not collide,
           // and the intake copies out of here rather than moving.
+          if (FRIEND) {
+            // no await from here to the write, so two uploads cannot both fit
+            sweepUploads(uploadDir(projectRoot))
+            if (uploadsBytes(uploadDir(projectRoot)) + body.byteLength > FRIEND_UPLOADS_MAX_BYTES) {
+              json(res, 413, { error: `your uploads are full (${FRIEND_UPLOADS_MAX_BYTES / (1024 * 1024)} MB of unused files) — run the intake with the files already added, or try again in an hour` })
+              return
+            }
+          }
           const dir = fs.mkdtempSync(path.join(uploadDir(projectRoot), 'trail-train-intake-upload-'))
           const dest = path.join(dir, name)
           fs.writeFileSync(dest, body)
-          json(res, 200, { name, path: dest, bytes: body.byteLength })
+          json(res, 200, { name, path: FRIEND ? path.relative(projectRoot, dest) : dest, bytes: body.byteLength })
         } catch (e) {
           json(res, 500, { error: `could not save the upload: ${(e as Error).message}` })
         }
@@ -3347,11 +3399,12 @@ function raceIntakeApi(): Plugin {
         for (const u of Array.isArray(body.uploads) ? body.uploads : []) {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
-          if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}` })
+          const file = resolveUpload(projectRoot, up.path)
+          if (!insideSafeRoot(file)) {
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}${USED_UPLOAD}` })
             return
           }
-          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
+          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: file })
         }
         const notes = typeof body.notes === 'string' ? body.notes.slice(0, 8000) : ''
         const refresh = body.refresh === true
@@ -3446,6 +3499,7 @@ function raceIntakeApi(): Plugin {
           send('error', { message })
           send('done', { ok: false, error: message })
         } finally {
+          discardUploads(projectRoot, uploads.map((u) => u.path))
           inFlightSlugs.delete(intakeTargetKey)
           if (slugHint) releaseSlugLock(slugHint)
           clearInterval(hb)
