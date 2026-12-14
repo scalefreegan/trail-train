@@ -34,6 +34,8 @@ const GATE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 /** The owner's backend is one process however many sessions the owner has. */
 export const OWNER_KEY = 'owner'
+/** How long a backend may be "starting" before the owner's page says why. */
+const SAY_WHY_AFTER_MS = 10_000
 
 const STATIC = {
   '/__gate/login.js': { file: path.join(GATE_DIR, 'public', 'login.js'), type: 'text/javascript; charset=utf-8' },
@@ -49,6 +51,7 @@ const STATIC = {
  *   home: string,
  *   checkout: string,
  *   throttle?: ReturnType<typeof createThrottle>,
+ *   loginPageThrottle?: ReturnType<typeof createThrottle>,
  *   bootWaitMs?: {navigation: number, other: number},
  *   log?: (m: string) => void,
  *   connector?: ReturnType<typeof createConnector>,
@@ -63,10 +66,14 @@ const STATIC = {
 export function createGate({
   config, store, verify, supervisor, home, checkout,
   throttle = createThrottle(),
+  // Loading the login page keeps nothing (its nonce is signed, not stored),
+  // but it is free to anyone who can reach the gate, so each client gets a
+  // generous handful a minute and no more.
+  loginPageThrottle = createThrottle({ limit: 30, globalLimit: 600, windowMs: 60_000 }),
   bootWaitMs = { navigation: 1500, other: 15_000 },
   log = (m) => console.error(m),
   connector = createConnector({ log }),
-  nonces = createNonces(),
+  nonces = createNonces({ home }),
   crewShell = null,
 }) {
   let crewShellPath = null
@@ -209,7 +216,11 @@ export function createGate({
       } else if (!sameSpec(running.spec, fresh)) {
         log(`[gate] gate.json changed the settings of backend "${key}" — restarting it with them`)
         await stopBackend(key)
-        if (!supervisor.get(key)) supervisor.ensure(fresh)
+        // Asked again after the stop: a later edit may have landed while it
+        // ran (the person taken off the list), and its reconcile is queued
+        // behind this one — it must not find their backend started again.
+        const now = specFor(key, config.get())
+        if (now && !supervisor.get(key)) supervisor.ensure(now)
       }
     }
   }
@@ -258,9 +269,19 @@ export function createGate({
     sendJson(res, 401, { code: 'signed_out', error: 'Sign in to Trail Train.' }, extraHeaders)
   }
 
-  function notStarted(req, res, b) {
+  /**
+   * "Starting your app…". Once a backend has been trying for a while, the
+   * owner's page also says why it is not up and where its log is — they are
+   * the one who can do something about it, at their Mac. Anybody else is
+   * only told it is taking longer: the reason names pids and paths of the
+   * owner's machine.
+   */
+  function notStarted(req, res, b, who) {
     if (isNavigation(req)) {
-      return sendHtml(res, 503, startingPage({ slow: (b?.failures ?? 0) > 1 }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
+      const waited = b?.notReadySince != null ? Date.now() - b.notReadySince : 0
+      const slow = (b?.failures ?? 0) > 1 || waited >= SAY_WHY_AFTER_MS
+      const problem = who?.access.owner && waited >= SAY_WHY_AFTER_MS ? { error: b.lastError ?? null, log: b.logFile ?? null } : null
+      return sendHtml(res, 503, startingPage({ slow, problem }), { 'content-security-policy': PAGE_CSP, 'retry-after': '2' })
     }
     sendJson(res, 503, { code: 'starting', error: 'Your Trail Train is starting. Try again in a moment.' }, { 'retry-after': '2' })
   }
@@ -287,6 +308,10 @@ export function createGate({
       const next = safeNext(query.get('next') ?? '/')
       const who = await identify(req, cfg)
       if (who) return redirect(res, next, who.slid ? { 'set-cookie': sessionCookie(who.token, secure) } : {})
+      const t = loginPageThrottle.take(clientKey(req))
+      if (!t.ok) {
+        return sendText(res, 429, 'Too many sign-in page loads from here. Wait a minute, then reload.', { 'retry-after': String(t.retryAfterS) })
+      }
       const nonce = nonces.issue()
       return sendHtml(res, 200, loginPage({ clientId: cfg.googleClientId, nonce, next }), {
         'content-security-policy': LOGIN_CSP,
@@ -309,11 +334,14 @@ export function createGate({
         // A stream or HMR socket this session opened goes with it.
         closeWhere((c) => c.token === token)
       }
-      // The app keeps per-person things in the browser (the coach chat's last
-      // messages, cached races); on a shared machine the next person to sign
-      // in must not find them. "cookies" is left out: tt_session is cleared
-      // by name, and nothing else of the gate's lives in a cookie.
-      const headers = { 'set-cookie': clearSession(secure), 'clear-site-data': '"cache", "storage"' }
+      // Only the HTTP cache goes: a page or API answer cached under this
+      // person must not be served to whoever signs in next. Storage stays —
+      // signing out and back in keeps the person's own browser data (the
+      // coach chat's last messages, cached races); the app wipes it itself
+      // when a DIFFERENT person signs in on this browser. "cookies" is left
+      // out too: tt_session is cleared by name, and nothing else of the
+      // gate's lives in a cookie.
+      const headers = { 'set-cookie': clearSession(secure), 'clear-site-data': '"cache"' }
       if (req.headers['sec-fetch-mode'] === 'navigate') {
         res.writeHead(303, { location: '/__gate/login', 'cache-control': 'no-store', 'content-length': 0, ...headers })
         return res.end()
@@ -396,7 +424,12 @@ export function createGate({
     // The token checks out and carries the cookie's nonce; now that nonce has
     // to be one this gate issued and nobody has used. Spent here, whatever
     // happens next, so the same credential never signs in twice.
-    if (!nonces.spend(cookies[NONCE_COOKIE])) {
+    const spent = await nonces.spend(cookies[NONCE_COOKIE])
+    if (spent === 'full') {
+      log(`[gate] ${nonces.max} sign-ins in the last ${Math.round(nonces.ttlMs / 60_000)} minutes — refusing more until the oldest expire`)
+      return sendJson(res, 503, { code: 'sign_in_busy', error: 'Trail Train has had too many sign-ins in the last half hour. Try again in a few minutes.' }, { 'retry-after': '60' })
+    }
+    if (spent !== 'ok') {
       return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
         { 'set-cookie': clearNonce(secure) })
     }
@@ -444,21 +477,21 @@ export function createGate({
     if (!b) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     if (b.state !== 'ready') {
       const ok = await supervisor.waitReady(b.key, isNavigation(req) ? bootWaitMs.navigation : bootWaitMs.other)
-      if (!ok) return notStarted(req, res, b)
+      if (!ok) return notStarted(req, res, b, who)
     }
     // Waiting may have spanned a gate.json edit: check again, then remember
     // the connection in the same tick, so a later edit is sure to see it.
     const conn = connectionFor(who, b.key)
     if (!conn) return signedOut(req, res, { 'set-cookie': clearSession(secure) })
     const live = supervisor.get(b.key)
-    if (live?.state !== 'ready') return notStarted(req, res, live ?? b)
+    if (live?.state !== 'ready') return notStarted(req, res, live ?? b, who)
     track({ ...conn, close: () => res.destroy() }, res)
     proxyHttp(req, res, { port: live.port, token: live.token }, {
       proto: secure ? 'https' : 'http',
       // The sliding expiry moved: hand the browser a cookie with a fresh
       // Max-Age so the two run out together.
       extraSetCookie: who.slid ? [sessionCookie(who.token, secure)] : undefined,
-      onUnreachable: () => notStarted(req, res, b),
+      onUnreachable: () => notStarted(req, res, b, who),
     })
   }
 

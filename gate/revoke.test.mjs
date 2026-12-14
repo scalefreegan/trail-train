@@ -153,3 +153,22 @@ test('a request identified just before the edit does not start the backend the e
   assert.equal(g.supervisor.specs.length, started, 'nothing started')
   assert.equal(g.supervisor.get(id), null)
 })
+
+test('two quick edits — an allowance change, then removal while the restart is still stopping — never start the removed person\'s backend again', async (t) => {
+  const g = await startGate(t)
+  await g.signIn({ email: FRIEND, sub: 'friend-sub' })
+  await g.gate.idle()
+  const id = idOf(g, 'friend-sub')
+  const realStop = g.supervisor.stop.bind(g.supervisor)
+  g.supervisor.stop = async (k) => { await new Promise((r) => setTimeout(r, 200)); return realStop(k) } // a Vite taking a moment to exit
+  const before = g.supervisor.specs.filter((s) => s.key === id).length
+  g.rewriteConfig({ users: [{ email: FRIEND, dailyAgentRuns: 0 }] })
+  const first = g.gate.sweep()
+  await new Promise((r) => setTimeout(r, 50))
+  g.rewriteConfig({ users: [] })
+  await g.gate.sweep()
+  await first
+  await g.gate.idle()
+  assert.equal(g.supervisor.specs.filter((s) => s.key === id).length - before, 0, 'no start for somebody the second edit removed')
+  assert.equal(g.supervisor.get(id), null)
+})

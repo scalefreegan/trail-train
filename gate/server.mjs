@@ -76,7 +76,9 @@ async function main() {
   }
 
   const store = await openStore(home)
-  const supervisor = createSupervisor({ logsDir: path.join(home, 'logs'), command: viteCommand(CHECKOUT) })
+  // backends/ records each running backend, so a gate started after this one
+  // was killed outright ends what it left behind (supervisor.mjs).
+  const supervisor = createSupervisor({ logsDir: path.join(home, 'logs'), pidDir: path.join(home, 'backends'), command: viteCommand(CHECKOUT) })
   // Built while the gate starts; a friend's backend waits for it (seconds).
   const crewShell = buildCrewShell({ checkout: CHECKOUT, outDir: path.join(home, 'crew-shell') })
   const gate = createGate({ config, store, verify: makeVerifier(googleKeys()), supervisor, home, checkout: CHECKOUT, crewShell })

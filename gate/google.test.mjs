@@ -3,11 +3,13 @@
 // keys (createLocalJWKSet), so none of this touches the network.
 
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { test } from 'node:test'
 import { generateKeyPair, SignJWT } from 'jose'
 
 import { createNonces, makeVerifier, safeEqual, SignInError } from './google.mjs'
-import { CLIENT_ID, OWNER, googleStandIn } from './testkit.mjs'
+import { CLIENT_ID, OWNER, googleStandIn, tmpDir } from './testkit.mjs'
 
 const google = await googleStandIn()
 const verify = makeVerifier(google.keys)
@@ -80,26 +82,87 @@ test('safeEqual compares strings without a length shortcut leaking content', () 
   assert.equal(safeEqual('é', 'e'), false)
 })
 
-test('issued nonces: each spends once, an expired or unknown one never, and the book stays bounded', () => {
-  let now = 1_000_000
-  const nonces = createNonces({ ttlMs: 60_000, max: 3, clock: () => now })
+test('nonces: one this gate issued spends once; a made-up, altered, re-spelled, stale or future one never', async (t) => {
+  const home = await tmpDir(t)
+  let now = 1_000_000_000_000
+  const nonces = createNonces({ home, ttlMs: 60_000, clock: () => now })
   const a = nonces.issue()
-  assert.match(a, /^[A-Za-z0-9_-]{32}$/)
-  assert.equal(nonces.spend(a), true, 'issued and fresh')
-  assert.equal(nonces.spend(a), false, 'single use')
-  assert.equal(nonces.spend('made-up'), false, 'never issued')
-  assert.equal(nonces.spend(undefined), false)
+  assert.match(a, /^[A-Za-z0-9_-]{54}$/, '40 bytes: random, issue time, signature')
+  assert.notEqual(nonces.issue(), a)
+  assert.equal(await nonces.spend(a), 'ok', 'issued and fresh')
+  assert.equal(await nonces.spend(a), 'expired', 'single use')
+  assert.equal(await nonces.spend('made-up'), 'expired', 'never issued')
+  assert.equal(await nonces.spend(undefined), 'expired')
 
   const b = nonces.issue()
+  const raw = Buffer.from(b, 'base64url')
+  raw[3] ^= 1
+  assert.equal(await nonces.spend(raw.toString('base64url')), 'expired', 'its random part altered: the signature no longer matches')
+  const later = Buffer.from(b, 'base64url')
+  later.writeBigUInt64BE(BigInt(now + 3_600_000), 16)
+  assert.equal(await nonces.spend(later.toString('base64url')), 'expired', 'its issue time moved on: the signature no longer matches')
+  // The last character of 40 bytes in base64url carries 4 spare bits: a
+  // spelling with them set decodes to the very same bytes.
+  const last = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const respelled = b.slice(0, -1) + last[last.indexOf(b.at(-1)) + 1]
+  assert.deepEqual(Buffer.from(respelled, 'base64url'), Buffer.from(b, 'base64url'), 'the same bytes')
+  assert.equal(await nonces.spend(respelled), 'expired', 'only the canonical spelling counts')
+  assert.equal(await nonces.spend(b), 'ok', 'and the real one is still good')
+  assert.equal(await nonces.spend(respelled), 'expired', 'nor can a re-spelling replay it')
+
+  const c = nonces.issue()
   now += 60_001
-  assert.equal(nonces.spend(b), false, 'past its half hour (here a minute)')
+  assert.equal(await nonces.spend(c), 'expired', 'past its half hour (here a minute)')
+  const other = createNonces({ home: await tmpDir(t), ttlMs: 60_000, clock: () => now })
+  assert.equal(await nonces.spend(other.issue()), 'expired', 'signed with another gate\'s key')
+  const future = createNonces({ home, ttlMs: 60_000, clock: () => now + 120_000 }).issue()
+  assert.equal(await nonces.spend(future), 'expired', 'issued "in the future" (the clock was set back)')
+})
 
-  const old = nonces.issue()
-  for (let i = 0; i < 3; i++) nonces.issue()
-  assert.equal(nonces.size, 3, 'capped')
-  assert.equal(nonces.spend(old), false, 'the oldest went first')
+test('loading the login page any number of times keeps nothing, and pushes out nobody\'s nonce', async (t) => {
+  const home = await tmpDir(t)
+  const nonces = createNonces({ home, max: 3 })
+  const mine = nonces.issue()
+  for (let i = 0; i < 20_000; i++) nonces.issue()
+  assert.equal(nonces.spentCount, 0)
+  assert.equal(fs.existsSync(path.join(home, 'spent-nonces.json')), false, 'nothing written for a page load')
+  assert.equal(await nonces.spend(mine), 'ok')
+})
 
-  now += 120_000
-  nonces.issue()
-  assert.equal(nonces.size, 1, 'expired ones are dropped as new ones are issued')
+test('used nonces: remembered on disk (mode 600) across a restart, with the key (mode 600) that signs them', async (t) => {
+  const home = await tmpDir(t)
+  const first = createNonces({ home })
+  const used = first.issue()
+  const pending = first.issue()
+  assert.equal(await first.spend(used), 'ok')
+  assert.equal(fs.statSync(path.join(home, 'nonce-key')).mode & 0o777, 0o600)
+  assert.equal(fs.statSync(path.join(home, 'nonce-key')).size, 32)
+  assert.equal(fs.statSync(path.join(home, 'spent-nonces.json')).mode & 0o777, 0o600)
+
+  const restarted = createNonces({ home })
+  assert.equal(await restarted.spend(used), 'expired', 'a replay after a restart is still refused')
+  assert.equal(await restarted.spend(pending), 'ok', 'a login page from before the restart still signs in')
+  fs.writeFileSync(path.join(home, 'nonce-key'), 'short')
+  assert.throws(() => createNonces({ home }), /not a nonce key/)
+})
+
+test('the same nonce posted five times at once signs in once', async (t) => {
+  const nonces = createNonces({ home: await tmpDir(t) })
+  const n = nonces.issue()
+  const results = await Promise.all(Array.from({ length: 5 }, () => nonces.spend(n)))
+  assert.deepEqual(results.sort(), ['expired', 'expired', 'expired', 'expired', 'ok'])
+})
+
+test('a full book of used nonces refuses sign-in, never forgets one early, and frees up as they expire', async (t) => {
+  let now = 1_000_000_000_000
+  const nonces = createNonces({ home: await tmpDir(t), ttlMs: 60_000, max: 2, clock: () => now })
+  const [a, b, c] = [nonces.issue(), nonces.issue(), nonces.issue()]
+  assert.equal(await nonces.spend(a), 'ok')
+  assert.equal(await nonces.spend(b), 'ok')
+  assert.equal(await nonces.spend(c), 'full')
+  assert.equal(await nonces.spend(a), 'expired', 'a used one is still refused while the book is full')
+  assert.equal(await nonces.spend(c), 'full', 'and the refused one was not used up')
+  now += 60_001
+  assert.equal(await nonces.spend(nonces.issue()), 'ok', 'once the old ones expire there is room again')
+  assert.equal(nonces.spentCount, 1)
 })
