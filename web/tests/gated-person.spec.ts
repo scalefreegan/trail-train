@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import type { BrowserContext } from '@playwright/test'
+import { chromium, type BrowserContext } from '@playwright/test'
 import { test, expect, MM, type Page } from './trail-train'
 import { makeProjectRoot, startServer } from './launch.mjs'
 
@@ -229,5 +229,173 @@ test('with nobody on record, the owner keeps what is here and anyone else has it
     await expect(fresh.getByText(PRIVATE)).toHaveCount(0)
   } finally {
     await other.close()
+  }
+})
+
+/* ---- a page that has to go goes, whatever it holds unsaved ---- */
+
+const STALE = 'fixui-stale-edit'
+
+/** Settings → Athlete with an edit not yet saved, typed (so the page has the
+    user activation a "Leave site?" prompt needs), and every dialog dismissed:
+    "stay on this page", as someone keeping the page would answer. */
+async function unsavedSettings(page: Page, dialogs: string[]) {
+  page.on('dialog', (d) => { dialogs.push(d.type()); void d.dismiss() })
+  await page.goto(`${base}/#/settings/athlete`)
+  const settings = page.getByRole('region', { name: 'Settings', exact: true })
+  await settings.getByLabel('weekly rest day').click()
+  await page.keyboard.type(STALE)
+  await expect(page.getByRole('tab', { name: 'Athlete · unsaved' })).toBeVisible()
+}
+
+test('someone else signing in takes a tab with unsaved settings down at once: no prompt holds it, nothing of it is shown or saved', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
+  await seed(context, { 'trail-train.person': A })
+  const dialogs: string[] = []
+  await unsavedSettings(page, dialogs)
+  const puts: string[] = []
+  context.on('request', (r) => { if (r.method() !== 'GET' && r.url().includes('/api/')) puts.push(`${r.method()} ${r.url()}`) })
+
+  gate.person = B
+  const reloaded = page.waitForEvent('load', { timeout: 8000 })
+  const second = await context.newPage()
+  await second.goto(`${base}/`)
+  await expect(second.getByRole('tablist', { name: 'view' })).toBeVisible()
+  await reloaded
+  await expect(page.getByRole('region', { name: 'Settings', exact: true })).toBeVisible()
+
+  expect(dialogs, 'a "Leave site?" prompt held the previous person\'s page').toEqual([])
+  await expect(page.getByLabel('weekly rest day')).not.toHaveValue(new RegExp(STALE))
+  await expect(page.getByRole('tab', { name: 'Athlete · unsaved' })).toHaveCount(0)
+  expect(puts).toEqual([])
+})
+
+test('a session that ends under unsaved settings goes to sign-in without a prompt that would keep the page up', async ({ page, context }) => {
+  const gate = await standInGate(context, A)
+  await seed(context, { 'trail-train.person': A })
+  const dialogs: string[] = []
+  await unsavedSettings(page, dialogs)
+
+  // the gate ends the session; the page's next request (here, the check a
+  // closed HMR socket makes) is told so
+  gate.person = null
+  await page.evaluate(() => { void fetch('/__gate/me') })
+  await expect(page).toHaveURL(/\/__gate\/login\?next=/)
+  expect(dialogs).toEqual([])
+})
+
+test('a gate that answers with an error is asked again, and its answer comes before anything of the last person is shown', async ({ page, context }) => {
+  await standInGate(context, B)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  let failures = 0
+  await page.route('**/__gate/me', (route) => {
+    if (failures < 2) { failures++; return route.fulfill({ status: 502, body: 'bad gateway' }) }
+    return route.fallback()
+  })
+  await recordEver(page, PRIVATE)
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  expect(failures).toBe(2)
+  expect(await ever(page)).toEqual([])
+  const left = await storage(page)
+  expect(left['trail-train.person']).toBe(B)
+  expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
+})
+
+test('offline, the last person\'s page opens; when the gate is reached and names someone else, it closes and is wiped', async ({ page, context }) => {
+  await standInGate(context, B)
+  await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+  let offline = true
+  await page.route('**/__gate/me', (route) => (offline ? route.abort('internetdisconnected') : route.fallback()))
+  await page.goto(`${base}/`)
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toBeVisible()
+
+  offline = false
+  await expect(page.getByText(PRIVATE)).toBeHidden({ timeout: 8000 })
+  await openCoach(page)
+  await expect(page.getByText(PRIVATE)).toHaveCount(0)
+  const left = await storage(page)
+  expect(left['trail-train.person']).toBe(B)
+  expect(left['coach-chat'] ?? '').not.toContain(PRIVATE)
+})
+
+/** A browser that keeps pages in its back/forward cache, as Chrome does:
+    Playwright's own headless shell never does, and it turns the cache off. */
+async function bfcacheBrowser() {
+  return chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] })
+}
+
+/** What a page shows the moment it is back from the cache, before any of its
+    own code has run (this listener is added first): said on the console, as
+    the page may reload at once. */
+async function recordRestored(page: Page, phrase: string): Promise<() => Promise<{ shown: boolean }>> {
+  await page.addInitScript((p) => {
+    window.addEventListener('pageshow', (e) => {
+      if (!e.persisted) return
+      const shown = [...document.querySelectorAll('body *')].some((el) =>
+        el.children.length === 0 && el.textContent?.includes(p) && el.checkVisibility({ visibilityProperty: true }))
+      console.log(`fixui-restored ${JSON.stringify({ shown })}`)
+    })
+  }, phrase)
+  const said = new Promise<{ shown: boolean }>((resolve) => {
+    page.on('console', (m) => {
+      if (m.text().startsWith('fixui-restored ')) resolve(JSON.parse(m.text().slice('fixui-restored '.length)))
+    })
+  })
+  return () => Promise.race([
+    said,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the page did not come back from the back/forward cache')), 5000)),
+  ])
+}
+
+test('Back to a page kept in the browser\'s cache after someone else signed in shows none of it', async () => {
+  const browser = await bfcacheBrowser()
+  try {
+    const context = await browser.newContext()
+    const gate = await standInGate(context, A)
+    await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+    const page = await context.newPage()
+    const restored = await recordRestored(page, PRIVATE)
+    await page.goto(`${base}/`)
+    await openCoach(page)
+    await expect(page.getByText(PRIVATE)).toBeVisible()
+
+    // the tab goes elsewhere; someone else signs in on this browser meanwhile
+    await page.goto(`${base}/favicon.svg`)
+    gate.person = B
+    const second = await context.newPage()
+    await second.goto(`${base}/`)
+    await expect(second.getByRole('tablist', { name: 'view' })).toBeVisible()
+
+    // (history.back, not goBack: Playwright waits for a load a restore never fires)
+    await page.evaluate(() => history.back())
+    expect(await restored()).toEqual({ shown: false })
+    await openCoach(page)
+    await expect(page.getByText(PRIVATE)).toHaveCount(0)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Back to a page kept in the browser\'s cache after the session ended shows none of it before sign-in', async () => {
+  const browser = await bfcacheBrowser()
+  try {
+    const context = await browser.newContext()
+    const gate = await standInGate(context, A)
+    await seed(context, { 'trail-train.person': A, 'coach-chat': chat })
+    const page = await context.newPage()
+    const restored = await recordRestored(page, PRIVATE)
+    await page.goto(`${base}/`)
+    await openCoach(page)
+    await expect(page.getByText(PRIVATE)).toBeVisible()
+
+    await page.goto(`${base}/favicon.svg`)
+    gate.person = null
+    await page.evaluate(() => history.back())
+    expect(await restored()).toEqual({ shown: false })
+    await expect(page).toHaveURL(/\/__gate\/login\?next=/)
+  } finally {
+    await browser.close()
   }
 })

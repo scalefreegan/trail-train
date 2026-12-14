@@ -1,4 +1,5 @@
 import { isSignedOut, loginUrl } from "./gateContract";
+import { goWithoutAsking, pageIsGoing } from "./leaving";
 import { injectedGated } from "./useGate";
 
 /* ------------------------------------------------------------------ */
@@ -13,16 +14,26 @@ import { injectedGated } from "./useGate";
 const realFetch = window.fetch.bind(window);
 let leaving = false;
 
+const target = (input: RequestInfo | URL): URL =>
+  new URL(input instanceof Request ? input.url : String(input), window.location.href);
+
 window.fetch = async (input, init) => {
+  // a page on its way out (leaving.ts) sends no more writes: whatever they
+  // carry was this page's person's, and the cookie may now be someone else's
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (pageIsGoing() && method !== "GET" && method !== "HEAD" && target(input).origin === window.location.origin) {
+    throw new TypeError("This page has closed: someone else is signed in, or the session ended.");
+  }
   const res = await realFetch(input, init);
-  const url = new URL(res.url || (input instanceof Request ? input.url : String(input)), window.location.href);
+  const url = new URL(res.url || target(input).href, window.location.href);
   if (res.status !== 401 || url.origin !== window.location.origin || leaving) return res;
   const body: unknown = await res.clone().json().catch(() => null);
   if (isSignedOut(res.status, body) && !leaving) {
     leaving = true;
-    // if the athlete stays (unsaved edits), the next refused request asks again
-    setTimeout(() => { leaving = false; }, 5000);
-    window.location.assign(loginUrl(window.location));
+    // Without asking: unsaved edits cannot be saved by a session that has
+    // gone, and a "Leave site?" held here would keep this person's page up
+    // for whoever signs in next on this browser.
+    goWithoutAsking(() => window.location.assign(loginUrl(window.location)));
   }
   return res;
 };

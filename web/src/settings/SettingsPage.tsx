@@ -18,6 +18,7 @@ import { usePersistentState, useRefresh, type CoachContext, type TemporaryContex
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS, PHYSIOLOGY_KEYS, type PhysiologyKey } from "../contracts";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 import { AccountSection } from "../account/AccountSection";
+import { pageIsGoing } from "../account/leaving";
 import { injectedGated, terminalHints, useTerminalHints } from "../account/useGate";
 import { SETTINGS_TABS, SETTINGS_TAB_LABEL, type SettingsRoute, type SettingsTab } from "./route";
 
@@ -380,7 +381,8 @@ export function SettingsPage({ route, selectTab, leave, guardRef }: {
   useEffect(() => () => { guardRef.current = null; }, [guardRef]);
   useEffect(() => {
     if (!hasUnsaved && !saving) return;
-    const onUnload = (e: BeforeUnloadEvent) => { if (!signingOutRef.current) e.preventDefault(); };
+    // (a page that has to go, leaving.ts, goes without this prompt)
+    const onUnload = (e: BeforeUnloadEvent) => { if (!signingOutRef.current && !pageIsGoing()) e.preventDefault(); };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [hasUnsaved, saving]);
