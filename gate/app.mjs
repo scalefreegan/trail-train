@@ -313,11 +313,14 @@ export function createGate({
         // A stream or HMR socket this session opened goes with it.
         closeWhere((c) => c.token === token)
       }
-      // The app keeps per-person things in the browser (the coach chat's last
-      // messages, cached races); on a shared machine the next person to sign
-      // in must not find them. "cookies" is left out: tt_session is cleared
-      // by name, and nothing else of the gate's lives in a cookie.
-      const headers = { 'set-cookie': clearSession(secure), 'clear-site-data': '"cache", "storage"' }
+      // Only the HTTP cache goes: a page or API answer cached under this
+      // person must not be served to whoever signs in next. Storage stays —
+      // signing out and back in keeps the person's own browser data (the
+      // coach chat's last messages, cached races); the app wipes it itself
+      // when a DIFFERENT person signs in on this browser. "cookies" is left
+      // out too: tt_session is cleared by name, and nothing else of the
+      // gate's lives in a cookie.
+      const headers = { 'set-cookie': clearSession(secure), 'clear-site-data': '"cache"' }
       if (req.headers['sec-fetch-mode'] === 'navigate') {
         res.writeHead(303, { location: '/__gate/login', 'cache-control': 'no-store', 'content-length': 0, ...headers })
         return res.end()

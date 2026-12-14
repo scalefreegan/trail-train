@@ -350,14 +350,14 @@ test('sign-out ends the session and clears the cookie; a form post lands on the 
   assert.equal(out.status, 200)
   assert.deepEqual(out.json, { ok: true })
   assert.deepEqual(cookieAttrs(out.headers['set-cookie'], 'tt_session'), ['path=/', 'max-age=0', 'httponly', 'samesite=lax'])
-  assert.equal(out.headers['clear-site-data'], '"cache", "storage"', 'nothing of theirs left in the browser for the next person')
+  assert.equal(out.headers['clear-site-data'], '"cache"', 'the HTTP cache goes; their own browser storage stays for when they sign back in (the app wipes it only when somebody else signs in)')
   assert.equal((await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${session}` } })).status, 401)
 
   const { session: s2 } = await g.signIn()
   const form = await g.call({ method: 'POST', path: '/__gate/logout', headers: { cookie: `tt_session=${s2}`, 'sec-fetch-mode': 'navigate' } })
   assert.equal(form.status, 303)
   assert.equal(form.headers.location, '/__gate/login')
-  assert.equal(form.headers['clear-site-data'], '"cache", "storage"')
+  assert.equal(form.headers['clear-site-data'], '"cache"')
 })
 
 test('signing in over an existing session replaces it', async (t) => {
