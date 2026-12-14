@@ -280,11 +280,28 @@ test("a stale judgment that is out of date by the time it acts breaks nothing", 
     await withEnv({ TRAIL_AGENT_DAILY_CAP: "3" }, async () => {
       let done = false;
       const claim = claimAgentRun(root).then((r) => { done = true; return r; });
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(handedOver, true, "the claimer judged the dead holder's lock");
-      assert.equal(done, false, "and then waited for the live holder rather than breaking its lock");
-      assert.deepEqual(await fs.readdir(usageLockPath(root)), [path.basename(live)]);
-      await fs.rm(usageLockPath(root), { recursive: true }); // the live holder releases
+      // The live holder lets go the way withLock does: its own file, then the
+      // directory only if it is empty. (Not `rm -r`: the claimer may already
+      // have renamed its own lock onto the emptied directory, and a recursive
+      // rm would then delete THAT lock out from under it, or fail on it.)
+      const release = async () => {
+        await fs.rm(live, { force: true });
+        try { await fs.rmdir(usageLockPath(root)); } catch (e) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code)) throw e; }
+      };
+      try {
+        // Waited for, not timed: under load the claimer takes as long as it takes to get there.
+        const deadline = Date.now() + 10_000;
+        while (!handedOver && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        assert.equal(handedOver, true, "the claimer judged the dead holder's lock");
+        await new Promise((r) => setTimeout(r, 150)); // several of its retries
+        assert.equal(done, false, "and then waited for the live holder rather than breaking its lock");
+        assert.deepEqual(await fs.readdir(usageLockPath(root)), [path.basename(live)]);
+      } finally {
+        await release();
+        // Settled before withRoot removes the root, so a failure above is
+        // reported as itself, not as the cleanup racing a running claim.
+        await claim.catch(() => {});
+      }
       assert.equal((await claim).count, 1);
     });
   });
