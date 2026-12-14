@@ -36,6 +36,8 @@ const CONNECT_PATH = /^\/__gate\/connect\/([a-z]+)(\/callback)?$/
 export const OWNER_KEY = 'owner'
 /** How long a backend may be "starting" before the owner's page says why. */
 const SAY_WHY_AFTER_MS = 10_000
+/** How many open sign-in pages in one browser can each still sign in. */
+const MAX_LOGIN_PAGES = 8
 /** backendWithin's answer when the wait for a backend's setup ran out. */
 const STILL_SETTING_UP = Symbol('still setting up')
 
@@ -90,9 +92,19 @@ export function createGate({
   const clearSession = (secure) => serializeCookie(SESSION_COOKIE, '', { maxAgeS: 0, sameSite: 'Lax', secure })
   // The nonce only travels to the gate's own sign-in POST, so it can be
   // Strict and scoped to /__gate.
-  const nonceCookie = (nonce, secure) =>
-    serializeCookie(NONCE_COOKIE, nonce, { path: '/__gate', maxAgeS: NONCE_TTL_S, sameSite: 'Strict', secure })
-  const clearNonce = (secure) => serializeCookie(NONCE_COOKIE, '', { path: '/__gate', maxAgeS: 0, sameSite: 'Strict', secure })
+  //
+  // One browser can have several sign-in pages open at once — a session that
+  // ends sends every open app tab there — and each must be able to sign in,
+  // not only the one loaded last. So the cookie holds the nonces of the last
+  // few pages this browser loaded, newest first, dot-separated: any of them
+  // matches. Each is still signed, checked against the token and spent once
+  // (google.mjs); the list only stops one page's load from voiding another's.
+  const nonceCookie = (held, secure) => (held.length
+    ? serializeCookie(NONCE_COOKIE, held.join('.'), { path: '/__gate', maxAgeS: NONCE_TTL_S, sameSite: 'Strict', secure })
+    : serializeCookie(NONCE_COOKIE, '', { path: '/__gate', maxAgeS: 0, sameSite: 'Strict', secure }))
+  /** The nonces a request's cookie holds that could still sign in. */
+  const heldNonces = (req) => [...new Set(String(parseCookies(req.headers.cookie)[NONCE_COOKIE] ?? '').split('.'))]
+    .slice(0, MAX_LOGIN_PAGES).filter((n) => nonces.live(n))
 
   /**
    * The signed-in person behind a request, or null. Also enforces the
@@ -339,7 +351,7 @@ export function createGate({
         'content-security-policy': LOGIN_CSP,
         // Google's popup has to be able to talk back to this window.
         'cross-origin-opener-policy': 'same-origin-allow-popups',
-        'set-cookie': nonceCookie(nonce, secure),
+        'set-cookie': nonceCookie([nonce, ...heldNonces(req)].slice(0, MAX_LOGIN_PAGES), secure),
       })
     }
 
@@ -443,24 +455,30 @@ export function createGate({
       return sendJson(res, 400, { code: 'bad_request', error: 'That sign-in request was malformed.' })
     }
     const cookies = parseCookies(req.headers.cookie)
+    // Exactly as the cookie spells them: one that is no longer live is
+    // refused by `spend` below with "already used, or timed out", which says
+    // more than "not started from this page" would.
+    const held = String(cookies[NONCE_COOKIE] ?? '').split('.').slice(0, MAX_LOGIN_PAGES).filter(Boolean)
     let identity
     try {
-      identity = await verify(body?.credential, { clientId: cfg.googleClientId, nonce: cookies[NONCE_COOKIE] || null })
+      identity = await verify(body?.credential, { clientId: cfg.googleClientId, nonce: held })
     } catch (e) {
       if (!(e instanceof SignInError)) throw e
       return sendJson(res, 401, { code: e.code, error: e.message })
     }
-    // The token checks out and carries the cookie's nonce; now that nonce has
-    // to be one this gate issued and nobody has used. Spent here, whatever
-    // happens next, so the same credential never signs in twice.
-    const spent = await nonces.spend(cookies[NONCE_COOKIE])
+    // The token checks out and carries one of the cookie's nonces; now that
+    // nonce has to be one this gate issued and nobody has used. Spent here,
+    // whatever happens next, so the same credential never signs in twice.
+    // The other pages' nonces stay in the cookie, for those pages.
+    const spent = await nonces.spend(identity.nonce)
     if (spent === 'full') {
       log(`[gate] ${nonces.max} sign-ins in the last ${Math.round(nonces.ttlMs / 60_000)} minutes — refusing more until the oldest expire`)
       return sendJson(res, 503, { code: 'sign_in_busy', error: 'Trail Train has had too many sign-ins in the last half hour. Try again in a few minutes.' }, { 'retry-after': '60' })
     }
+    const othersCookie = nonceCookie(held.filter((n) => n !== identity.nonce && nonces.live(n)), secure)
     if (spent !== 'ok') {
       return sendJson(res, 401, { code: 'sign_in_expired', error: 'That sign-in was already used, or the page timed out. Reload it and try again.' },
-        { 'set-cookie': clearNonce(secure) })
+        { 'set-cookie': othersCookie })
     }
     const access = accessFor(cfg, identity.email)
     if (!access) {
@@ -487,7 +505,7 @@ export function createGate({
     // Start their app now, so it boots while the browser navigates.
     backendFor({ user, access }).catch((e) => log(`[gate] could not start ${user.id}'s backend: ${e.message}`))
     return sendJson(res, 200, { ok: true, next: safeNext(body?.next ?? '/') }, {
-      'set-cookie': [sessionCookie(token, secure), clearNonce(secure)],
+      'set-cookie': [sessionCookie(token, secure), othersCookie],
     })
   }
 

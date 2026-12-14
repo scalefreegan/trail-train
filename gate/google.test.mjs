@@ -25,7 +25,16 @@ const refused = async (credential, code, why, exp = expect) => {
 
 test('a genuine token for this client, with our nonce and a verified email, signs in', async () => {
   const who = await verify(await google.token({ name: 'Owner Person' }), expect)
-  assert.deepEqual(who, { sub: '1000000000001', email: OWNER, name: 'Owner Person' })
+  assert.deepEqual(who, { sub: '1000000000001', email: OWNER, name: 'Owner Person', nonce: 'n-0' })
+})
+
+test('the cookie may hold several open pages\' nonces: the token\'s must be one of them, and is the one handed back to spend', async () => {
+  const several = { clientId: CLIENT_ID, nonce: ['n-2', 'n-1', 'n-0'] }
+  assert.equal((await verify(await google.token({ nonce: 'n-1' }), several)).nonce, 'n-1')
+  assert.equal((await verify(await google.token(), several)).nonce, 'n-0')
+  await refused(await google.token({ nonce: 'n-3' }), 'bad_nonce', 'not one of them', several)
+  await refused(await google.token({ nonce: 'n-1' }), 'sign_in_expired', 'an empty list is no cookie', { clientId: CLIENT_ID, nonce: [] })
+  await refused(await google.token({ nonce: ['n-1'] }), 'bad_nonce', 'an array in the token matches nothing', several)
 })
 
 test('both of Google\'s issuer spellings are accepted', async () => {

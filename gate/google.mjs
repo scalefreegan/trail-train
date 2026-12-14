@@ -15,8 +15,10 @@
 //   - not expired (a minute of clock skew allowed)
 //   - email_verified is literally true — the allowlist is by email, so an
 //     unverified address is a claim anybody could make
-//   - nonce equals the tt_nonce cookie the login page was given (and, checked
-//     by the caller with createNonces, is one this gate issued and unused)
+//   - nonce is one the tt_nonce cookie holds: the nonces of the last few
+//     login pages this browser loaded (several tabs can be on that page at
+//     once, and each must be able to sign in) — and, checked by the caller
+//     with createNonces, one this gate issued and nobody has used
 //
 // The cookie alone proves little: a script sets whatever cookie it likes,
 // and the nonce is readable in the token itself. What makes a lifted token
@@ -157,6 +159,13 @@ export function createNonces({ home, ttlMs = 30 * 60_000, max = 10_000, clock = 
       await save()
       return 'ok'
     },
+    /** Whether `nonce` could still sign in: this gate issued it, less than
+     *  `ttlMs` ago, and nobody has used it. Keeps nothing. */
+    live(nonce) {
+      const at = issuedAt(nonce)
+      const now = clock()
+      return at !== null && now - at <= ttlMs && at - now <= NONCE_SKEW_MS && !spent.has(nonce)
+    },
     /** How many used nonces are remembered. */
     get spentCount() { return spent.size },
     /** Settle the queued writes (tests, shutdown). */
@@ -173,9 +182,12 @@ export function safeEqual(a, b) {
 }
 
 /**
+ * `expect.nonce` is the nonce the browser's cookie holds, or the list of them
+ * (one per recently loaded login page); the token's must be one of them, and
+ * comes back as `nonce` for the caller to spend.
  * @param {import('jose').JWTVerifyGetKey} keys Google's JWKS, or a test's local one
- * @returns {(credential: string, expect: {clientId: string, nonce: string|null}) =>
- *   Promise<{sub: string, email: string, name: string|null}>}
+ * @returns {(credential: string, expect: {clientId: string, nonce: string|string[]|null}) =>
+ *   Promise<{sub: string, email: string, name: string|null, nonce: string}>}
  */
 export function makeVerifier(keys) {
   return async function verifyGoogleCredential(credential, { clientId, nonce }) {
@@ -207,10 +219,11 @@ export function makeVerifier(keys) {
     }
     // No nonce cookie: the login page was loaded too long ago (or in another
     // browser). A reload issues a fresh one.
-    if (!nonce) throw new SignInError('sign_in_expired', 'The sign-in page timed out. Reload it and try again.')
-    if (typeof payload.nonce !== 'string' || !safeEqual(payload.nonce, nonce)) {
+    const held = [].concat(nonce ?? []).filter((n) => typeof n === 'string' && n)
+    if (!held.length) throw new SignInError('sign_in_expired', 'The sign-in page timed out. Reload it and try again.')
+    if (typeof payload.nonce !== 'string' || !held.some((n) => safeEqual(payload.nonce, n))) {
       throw new SignInError('bad_nonce', 'That sign-in was not started from this page. Reload it and try again.')
     }
-    return { sub: payload.sub, email: payload.email, name: typeof payload.name === 'string' ? payload.name : null }
+    return { sub: payload.sub, email: payload.email, name: typeof payload.name === 'string' ? payload.name : null, nonce: payload.nonce }
   }
 }

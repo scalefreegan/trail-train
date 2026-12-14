@@ -604,3 +604,62 @@ test('while the crew shell is still being built, a friend gets the "starting" an
   const spec = g.supervisor.specs.find((s) => s.key !== 'owner')
   assert.equal(spec.env.TRAIL_CREW_SHELL, '/tmp/crew-shell/crew.html', 'started with the shell once it was there')
 })
+
+test('several sign-in pages open in one browser: each can sign in, each nonce still only once', async (t) => {
+  const g = await startGate(t)
+  // The browser's jar: each page load replaces the cookie with what it sets.
+  let jar = ''
+  const load = async () => {
+    const page = await g.call({ path: '/__gate/login', headers: jar ? { cookie: `tt_nonce=${jar}` } : {} })
+    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+    return page.text.match(/data-nonce="([^"]+)"/)[1]
+  }
+  const post = async (nonce, extra = {}) => {
+    const res = await g.call({
+      method: 'POST', path: '/__gate/google',
+      headers: { 'content-type': 'application/json', cookie: `tt_nonce=${jar}` },
+      body: { credential: await g.google.token({ nonce, ...extra }), next: '/' },
+    })
+    const set = cookieValue(res.headers['set-cookie'], 'tt_nonce')
+    if (set !== undefined) jar = set
+    return res
+  }
+  const tab1 = await load()
+  const tab2 = await load()
+  const tab3 = await load()
+  assert.equal(new Set([tab1, tab2, tab3]).size, 3)
+  assert.deepEqual(jar.split('.'), [tab3, tab2, tab1], 'the cookie holds all three, newest first')
+
+  const first = await post(tab1)
+  assert.equal(first.status, 200, JSON.stringify(first.json))
+  assert.ok(cookieValue(first.headers['set-cookie'], 'tt_session'))
+  assert.deepEqual(jar.split('.'), [tab3, tab2], 'the one used is gone from the cookie; the others stay')
+  assert.equal((await post(tab2)).status, 200, 'the second tab signs in too')
+  assert.deepEqual(jar.split('.'), [tab3])
+
+  // Still once each: tab 1's nonce, replayed with the cookie put back, is spent.
+  jar = [tab3, tab1].join('.')
+  const replay = await post(tab1)
+  assert.equal(replay.status, 401)
+  assert.equal(replay.json.code, 'sign_in_expired')
+  assert.equal(jar, tab3, 'the spent one is dropped, the live one kept')
+  // A nonce this browser was never given is still not one it can use.
+  const elsewhere = (await g.call({ path: '/__gate/login' })).text.match(/data-nonce="([^"]+)"/)[1]
+  assert.equal((await post(elsewhere)).json.code, 'bad_nonce')
+  const last = await post(tab3)
+  assert.equal(last.status, 200, 'and the last tab still can')
+  assert.ok(cookieAttrs(last.headers['set-cookie'], 'tt_nonce').includes('max-age=0'), 'the last one used clears the cookie')
+})
+
+test('the nonce cookie keeps only the last few pages, and only nonces that could still sign in', async (t) => {
+  const g = await startGate(t)
+  let jar = 'made-up.' + 'x'.repeat(54)
+  const seen = []
+  for (let i = 0; i < 12; i++) {
+    const page = await g.call({ path: '/__gate/login', headers: { cookie: `tt_nonce=${jar}` } })
+    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+    seen.unshift(page.text.match(/data-nonce="([^"]+)"/)[1])
+  }
+  assert.deepEqual(jar.split('.'), seen.slice(0, 8), 'the eight newest, nothing made up')
+  assert.ok(jar.length < 600)
+})
