@@ -10,6 +10,7 @@
 
 import fs from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 
 /** The port the app has always been pinned to (see `server` in vite.config.ts). */
@@ -229,6 +230,19 @@ export function pathScrubber(dirs: readonly (readonly [string, string])[]): (s: 
     })
   const byEncoding = { utf8: rules('utf8'), latin1: rules('latin1') }
   return (s, encoding) => byEncoding[encoding ?? 'utf8'].reduce((out, [re, as]) => out.replace(re, () => as), s)
+}
+
+/** The directories under the owner's home a friend's answers might name, each
+    with what is said instead — as given and by realpath. */
+export function ownerPathLabels(root: string, checkout: string, env: NodeJS.ProcessEnv = process.env): [string, string][] {
+  const real = (p: string) => { try { return fs.realpathSync(p) } catch { return p } }
+  const dirs: [string, string][] = [
+    [root, '.'],
+    [(env.TRAIL_SECRETS_HOME ?? '').trim(), '(secrets)'],
+    [checkout, '(app)'],
+    [os.homedir(), '~'],
+  ]
+  return dirs.flatMap(([d, as]): [string, string][] => (d ? [[path.resolve(d), as], [real(d), as]] : []))
 }
 
 const DATA_FILES = new Set(['/nutrition.json', '/course.json', '/crew-base.json'])

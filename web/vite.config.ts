@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
 import { agentSpawn, ASK_OWNER, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
-import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, pathScrubber, removeUpload, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
+import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, pathScrubber, removeUpload, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -210,12 +210,7 @@ function friendStaticGuard(): Plugin {
          something: the API, the generated data files and any error page
          (Vite's 403 lists its whole allowlist). Not in modules, whose
          /@fs/ imports are how the page loads. */
-      const scrub = pathScrubber(([
-        [PROJECT_ROOT, '.'],
-        [process.env.TRAIL_SECRETS_HOME ?? '', '(secrets)'],
-        [CHECKOUT, '(app)'],
-        [os.homedir(), '~'],
-      ] as const).flatMap(([d, as]): [string, string][] => (d ? [[path.resolve(d), as], [realOrSelf(d), as]] : [])))
+      const scrub = pathScrubber(ownerPathLabels(PROJECT_ROOT, CHECKOUT))
       server.middlewares.use((req, res, next) => {
         scrubResponse(req, res, scrub)
         const notFound = () => { res.statusCode = 404; res.end('not found') }
