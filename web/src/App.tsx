@@ -9,7 +9,7 @@ import {
   useOura, type OuraDay,
   useGoogleCal, usePersistentState, useAgentReadout,
   useBlockConfig,
-  computeCoachFacts, type CoachFacts, type Flag,
+  computeCoachFacts, type CoachFacts, type Flag, type WeekTarget,
   type Activity, type AgentReadout, type PlanBlock, type GCalEvent,
   daysUntil, isPast, relativeAgo, fmtDuration, isStale,
   useMeasuredWidth,
@@ -3095,13 +3095,18 @@ function LogTable() {
 /*  Agent rail — readout + flags + chat, always at your side           */
 /* ------------------------------------------------------------------ */
 
+const NO_TARGETS: WeekTarget[] = [];
+
 function useFacts(): CoachFacts {
-  const { activities, weekly, currentWeek } = useStrava();
+  const { activities, weekly, currentWeek, fetchedAt } = useStrava();
   const { days: ouraDays } = useOura();
   const { targets } = useBlockConfig();
+  // Before the first Strava sync there is nothing to hold the plan against:
+  // zero runs nobody has pulled are not "100% behind plan".
+  const held = fetchedAt ? targets : NO_TARGETS;
   return useMemo(
-    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, targets),
-    [activities, ouraDays, weekly, currentWeek, targets],
+    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, held),
+    [activities, ouraDays, weekly, currentWeek, held],
   );
 }
 
@@ -3148,6 +3153,8 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
   // (PRD-v2 §6). Free here: useActiveRace shares one in-flight request per
   // refresh key, and the rail is already mounted beside the views that use it.
   const { mode: raceMode, viewing: onScreenSlug, activeRace } = useActiveRace();
+  // null until known: treated as gated, so no server text shows before then
+  const gated = useGated() !== false;
   const [readoutOpen, setReadoutOpen] = useState(true);
 
   /* chat state */
@@ -3211,6 +3218,24 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
           ...(raceState ? { race_state: raceState } : {}),
         }),
       });
+      // Refused before any stream opened (nothing synced yet, a bad request,
+      // a server fault): said in the thread, never a question left hanging.
+      // A sentence the server wrote for the athlete ({error}) as it is; other
+      // text only off the gate, where whoever reads it runs the server.
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        let said: string | null = null;
+        try {
+          const body = JSON.parse(text) as { error?: unknown };
+          if (typeof body?.error === "string") said = body.error;
+        } catch { /* plain text */ }
+        const fallback = `the coach could not answer (HTTP ${res.status}) — try again in a moment`;
+        setMessages((prev) => [...prev, {
+          id: `e-${Date.now()}`, role: "assistant", meta: { error: true },
+          content: said ?? (gated || !text.trim() ? fallback : `${fallback}: ${text.trim().slice(0, 300)}`),
+        }]);
+        return;
+      }
       if (!res.body) throw new Error("no body");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -3262,7 +3287,7 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       setStatusLine("");
       abortRef.current = null;
     }
-  }, [messages, pending, system, raceMode, onScreenSlug, activeRace]);
+  }, [messages, pending, system, raceMode, onScreenSlug, activeRace, gated]);
 
   const cancel = () => {
     abortRef.current?.abort();

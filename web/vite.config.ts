@@ -809,6 +809,9 @@ const MAX_TURNS_SUBTYPE = 'error_max_turns'
 const RETRY_MIN_RUNWAY_MS = 60_000
 const RETRY_NUDGE = '\n\nIMPORTANT: a previous attempt at this exact question ran out of tool calls before answering. Do NOT open any files this time. Answer now, directly, from what you already know, and say plainly which data you could not consult.'
 
+/** The chat's answer before the first Strava sync (see chatApi). */
+const NO_TRAINING_YET = 'The coach needs your training first: connect Strava in Settings → Connections, then resync from the top bar.'
+
 function chatApi(): Plugin {
   const projectRoot = PROJECT_ROOT
   // PR #24 review round 3: every sibling POST route (raceCreateApi,
@@ -871,15 +874,29 @@ function chatApi(): Plugin {
         // (race paragraph, goals, history), not re-derived from the file.
         let factsPath = ''
         let facts: { pacing?: unknown }
+        let noTraining = ''
         try {
           facts = await import(path.join(projectRoot, 'scripts/facts.mjs'))
-            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }> }) => m.loadFactsFromRoot(projectRoot))
+            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }>; NO_TRAINING_SNAPSHOT: string }) => {
+              noTraining = m.NO_TRAINING_SNAPSHOT
+              return m.loadFactsFromRoot(projectRoot)
+            })
           // os.tmpdir() for the owner; under the root for a friend, whose run
           // may read nothing outside it (scripts/lib.mjs scratchDir)
           const { scratchDir } = await import(path.join(projectRoot, 'scripts/lib.mjs')) as { scratchDir: (root: string) => Promise<string> }
           factsPath = path.join(await scratchDir(projectRoot), `trail-chat-${Date.now()}.json`)
           fs.writeFileSync(factsPath, JSON.stringify(facts, null, 2))
         } catch (e) {
+          // Nothing synced yet (a new person, before their first resync): not
+          // a failure, and nothing for the coach to read. Said in a sentence
+          // the chat shows as its answer, no run spent — and no terminal
+          // command, which a person behind the gate cannot type.
+          if (noTraining && (e as { code?: unknown }).code === noTraining) {
+            res.statusCode = 409
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ code: 'no_training', error: NO_TRAINING_YET }))
+            return
+          }
           res.statusCode = 500
           res.end(`facts error: ${(e as Error).message}`)
           return

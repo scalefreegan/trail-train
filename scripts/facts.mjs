@@ -579,6 +579,10 @@ function notesAboutRace(agentNotes, race) {
     .slice(-3);
 }
 
+/** The `code` loadFactsFromRoot's error carries when there is no
+ *  web/public/strava.json yet: nothing synced, as opposed to broken. */
+export const NO_TRAINING_SNAPSHOT = "NO_TRAINING_SNAPSHOT";
+
 export async function loadFactsFromRoot(projectRoot) {
   const stravaPath  = path.join(projectRoot, "web", "public", "strava.json");
   const crossPath   = path.join(projectRoot, "web", "public", "cross-train.json");
@@ -610,7 +614,8 @@ export async function loadFactsFromRoot(projectRoot) {
   // state.json no longer carries race/block/plan_blocks (v3) — the race (or
   // the goals that stand in for it) comes from the folder, not from state.
   const ctx = { ...state, ...(await trainingContext(projectRoot, cal)) };
-  if (!strava) throw new Error("strava.json missing — run sync:strava");
+  // tagged, so the chat endpoint can tell "nothing synced yet" from a failure
+  if (!strava) throw Object.assign(new Error("strava.json missing — run sync:strava"), { code: NO_TRAINING_SNAPSHOT });
   const base = {
     profile,
     // same expiry filter on the embedded raw state, so the agent can't see
