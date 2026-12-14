@@ -131,21 +131,41 @@ export function createThrottle({ limit = 10, globalLimit = 100, windowMs = 5 * 6
   }
 }
 
-/** Read a small request body; rejects past `limit` bytes. */
-export function readBody(req, limit = 16 * 1024) {
+/**
+ * Read a small request body; rejects with `status: 413` past `limit` bytes.
+ *
+ * An oversized body is read to its end and thrown away (up to `discardLimit`
+ * bytes) before the rejection, so the caller's 413 reaches a client that is
+ * still sending: closing the socket on unread bytes makes the kernel answer
+ * with a reset, and the client sees a dropped connection, not the 413. A
+ * body past `discardLimit` (or one whose Content-Length already says it will
+ * be) is not worth reading: the rejection then carries `close: true`, and
+ * the caller answers with Connection: close.
+ */
+export function readBody(req, limit = 16 * 1024, discardLimit = 4 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
+    const tooLarge = (close) => Object.assign(new Error('body too large'), { status: 413, close })
+    const declared = Number(req.headers?.['content-length'])
+    if (Number.isFinite(declared) && declared > discardLimit) {
+      reject(tooLarge(true))
+      return
+    }
     let size = 0
-    const chunks = []
+    let chunks = []
     req.on('data', (c) => {
       size += c.length
-      if (size > limit) {
-        reject(Object.assign(new Error('body too large'), { status: 413 }))
-        req.destroy()
+      if (size > discardLimit) {
+        req.pause()
+        reject(tooLarge(true))
         return
       }
-      chunks.push(c)
+      if (size > limit) {
+        chunks = null
+        return
+      }
+      chunks?.push(c)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('end', () => (chunks ? resolve(Buffer.concat(chunks).toString('utf8')) : reject(tooLarge(false))))
     req.on('error', reject)
   })
 }

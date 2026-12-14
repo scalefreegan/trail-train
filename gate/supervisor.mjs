@@ -241,6 +241,24 @@ export function probe(port, pathName, token) {
   })
 }
 
+/** Is anything at all answering on `port` — any status, the backend's own
+ *  refusal included — within `timeoutMs`? A process that is alive but stuck
+ *  (an endless loop, SIGSTOP) still has its port accepting connections in
+ *  the kernel, so only an answer counts. */
+export function answers(port, pathName, token, timeoutMs) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathName, agent: false, timeout: timeoutMs, headers: { host: `127.0.0.1:${port}`, [BACKEND_TOKEN_HEADER]: token } }, (res) => {
+      res.resume()
+      resolve(true)
+    })
+    const t = setTimeout(() => req.destroy(), timeoutMs)
+    req.on('timeout', () => req.destroy())
+    req.on('error', () => resolve(false))
+    // (no answer by the time it closes, however it closed: none came)
+    req.on('close', () => { clearTimeout(t); resolve(false) })
+  })
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Resolves once `proc` has exited, or after `ms` regardless. */
@@ -257,9 +275,16 @@ function exited(proc, ms) {
  * gate passes <home>/backends. Without one, nothing is recorded and nothing an
  * earlier gate left running is ended.
  *
+ * A ready backend is asked every `liveness.everyMs` whether it still
+ * answers. One that gives no answer at all `liveness.misses` times running
+ * (each allowed `liveness.timeoutMs`; a miss is asked again at once) is
+ * hung — an endless loop, a SIGSTOP — not slow: it stops being "ready" (so
+ * nobody is sent there), and is killed and restarted like a crash. That
+ * takes about ten seconds and touches nobody else's backend.
+ *
  * @param {{logsDir: string, pidDir?: string|null, command: (o: {port: number}) => {command: string, args: string[], cwd: string},
  *   healthPath?: string, readyTimeoutMs?: number, stopGraceMs?: number, treeEveryMs?: number, backoffMs?: {initial: number, max: number, resetAfter: number},
- *   log?: (m: string) => void}} opts
+ *   liveness?: {everyMs: number, timeoutMs: number, misses: number}, log?: (m: string) => void}} opts
  */
 export function createSupervisor({
   logsDir,
@@ -270,6 +295,7 @@ export function createSupervisor({
   stopGraceMs = 5000,
   treeEveryMs = 5000,
   backoffMs = { initial: 1000, max: 30_000, resetAfter: 60_000 },
+  liveness = { everyMs: 2000, timeoutMs: 3000, misses: 3 },
   log = (m) => console.error(m),
 }) {
   /** @type {Map<string, any>} */
@@ -454,6 +480,7 @@ export function createSupervisor({
         b.notReadySince = null
         log(`[gate] backend "${b.key}" ready on 127.0.0.1:${port}`)
         settleWaiters(b, true)
+        watchLiveness(b, proc, port)
         return
       }
       await new Promise((r) => setTimeout(r, 150))
@@ -462,6 +489,36 @@ export function createSupervisor({
       log(`[gate] backend "${b.key}" never answered on :${port} within ${Math.round(readyTimeoutMs / 1000)} s — restarting it (see ${logFile})`)
       signalTree(treeOf(proc.pid, await processTable()), 'SIGKILL')
     }
+  }
+
+  /** While `proc` is `b`'s ready process: ask it now and then whether it
+   *  still answers, and restart it once it has stopped (see the top). */
+  function watchLiveness(b, proc, port) {
+    const current = () => b.proc === proc && !b.exited && !b.stopping && b.state === 'ready'
+    let misses = 0
+    const tick = async () => {
+      if (!current()) return
+      const ok = await answers(port, healthPath, b.token, liveness.timeoutMs)
+      if (!current()) return
+      if (ok) {
+        misses = 0
+        b.livenessTimer = setTimeout(tick, liveness.everyMs)
+        b.livenessTimer.unref?.()
+        return
+      }
+      if (++misses < liveness.misses) return tick()
+      const why = `stopped answering on 127.0.0.1:${port} (no answer to ${misses} checks of ${liveness.timeoutMs / 1000} s)`
+      b.state = 'hung'
+      b.notReadySince = Date.now()
+      proc.endedBecause = why
+      log(`[gate] backend "${b.key}" (pid ${proc.pid}) ${why} — killing it to restart it`)
+      // KILL, not TERM: a stopped process acts on nothing else, and one stuck
+      // in a loop never reaches its TERM handler. Its exit goes the way of
+      // any crash (onExit): leftovers ended, restarted with backoff.
+      signalTree(treeOf(proc.pid, await processTable()), 'SIGKILL')
+    }
+    b.livenessTimer = setTimeout(tick, liveness.everyMs)
+    b.livenessTimer.unref?.()
   }
 
   let lsofMissingLogged = false
@@ -486,10 +543,11 @@ export function createSupervisor({
     b.exited = true
     b.proc = null
     clearInterval(b.treeTimer)
+    clearTimeout(b.livenessTimer)
     if (proc.pid) forget(b.key, proc.pid)
     if (b.stopping) return
     reapLeftovers(b, b.lastTree).catch((e) => log(`[gate] backend "${b.key}": ending what it left running: ${e.message}`))
-    crashed(b, why ?? `exited (${signal ?? `code ${code}`})`)
+    crashed(b, why ?? proc.endedBecause ?? `exited (${signal ?? `code ${code}`})`)
   }
 
   /** End what a backend that died on its own left running (see the top):
@@ -579,6 +637,7 @@ export function createSupervisor({
       for (const b of backends.values()) {
         b.stopping = true
         if (b.timer) clearTimeout(b.timer)
+        clearTimeout(b.livenessTimer)
         if (b.proc) signalTree(treeOf(b.proc.pid, table), 'SIGTERM')
       }
     },
@@ -593,6 +652,7 @@ export function createSupervisor({
     b.state = 'stopped'
     if (b.timer) clearTimeout(b.timer)
     clearInterval(b.treeTimer)
+    clearTimeout(b.livenessTimer)
     settleWaiters(b, false)
     const proc = b.proc
     if (!proc || proc.exitCode != null || proc.signalCode != null) return

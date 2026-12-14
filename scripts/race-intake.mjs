@@ -1347,6 +1347,19 @@ export async function runIntake({
       });
       say("fetch", `uploaded ${name} (${(bytes / 1024).toFixed(0)} KB)`);
     }
+    // A friend's agent has no WebFetch (see step 4): it reads only what is on
+    // disk now. With nothing on disk — every source refused or failed, no
+    // upload — its run could produce nothing, so it is not started: the
+    // daily allowance and the owner's money are both left alone. (The
+    // owner's agent can still fetch the site itself, so the owner's intake
+    // goes on.)
+    if (isFriendBackend() && !manifest.some((m) => m.file)) {
+      const why = [...new Set(manifest.map((m) => m.error).filter(Boolean))];
+      throw new Error(
+        `None of the race's pages could be fetched${why.length ? ` (${why.slice(0, 3).join("; ")})` : ""}, and there is nothing else to read, so the intake stopped before the agent — no run was used. ` +
+        "Check the address, or add the race's runner manual or GPX file.",
+      );
+    }
     onProgress({ step: "fetch", status: "done", count: manifest.length });
 
     /* 2. PDFs → per-page PNGs */

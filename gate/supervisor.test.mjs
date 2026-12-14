@@ -154,6 +154,30 @@ test('a backend that dies on its own takes its detached runs with it too, and is
   assert.equal(await sup.waitReady(b.key, 5000), true, 'and the backend is back')
 })
 
+test('a backend that stops answering (SIGSTOP) is noticed, no longer ready, killed and restarted — and only that one', async (t) => {
+  const home = await tmpDir(t)
+  const { sup, logs } = supervise(t, path.join(home, 'logs'), { liveness: { everyMs: 100, timeoutMs: 300, misses: 2 } })
+  const spec = (key) => backendSpec({ key, owner: false, config, dailyAgentRuns: 1, paths: { root: '/r', secrets: '/s' }, baseEnv: { PATH: process.env.PATH } })
+  const hung = sup.ensure(spec('5709ed000001'))
+  const other = sup.ensure(spec('5709ed000002'))
+  assert.equal(await sup.waitReady(hung.key, 5000), true)
+  assert.equal(await sup.waitReady(other.key, 5000), true)
+  const [hungPid, otherPid] = [hung.pid, other.pid]
+  t.after(() => { try { process.kill(hungPid, 'SIGKILL') } catch { /* gone, as it should be */ } })
+
+  await new Promise((r) => setTimeout(r, 600)) // several healthy checks: nothing restarted
+  assert.deepEqual([hung.pid, other.pid], [hungPid, otherPid], 'a backend that answers is left alone')
+
+  process.kill(hungPid, 'SIGSTOP')
+  await until('the hung backend to stop counting as ready', () => hung.state !== 'ready', 5000)
+  await until('it to be killed', () => !alive(hungPid), 5000)
+  assert.equal(await sup.waitReady(hung.key, 5000), true, 'and restarted')
+  assert.notEqual(hung.pid, hungPid, 'a new process')
+  assert.ok(logs.some((m) => /stopped answering on 127\.0\.0\.1:\d+ \(no answer to 2 checks/.test(m)), logs.join('\n'))
+  assert.match(hung.lastError, /stopped answering/)
+  assert.deepEqual([other.state, other.pid], ['ready', otherPid], 'the other backend never noticed')
+})
+
 /** A server in this process standing in for something left on a port. */
 async function squatter(t, port = 0) {
   const srv = http.createServer((_q, r) => r.end('{"stale":true}'))

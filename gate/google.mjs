@@ -196,16 +196,21 @@ export function makeVerifier(keys) {
       // log, not for the page; every one of them means "sign in again".
       throw new SignInError('bad_token', 'That sign-in did not check out. Try again.')
     }
+    // Every claim used below is taken only in the type Google issues it in,
+    // never coerced: String(["a@b"]) is "a@b", so an array (or any other
+    // shape) in a claim the allowlist reads would otherwise pass as the
+    // address it spells.
     if (typeof payload.sub !== 'string' || !payload.sub) throw new SignInError('bad_token', 'That sign-in did not check out. Try again.')
+    if (typeof payload.email !== 'string' || !payload.email) throw new SignInError('bad_token', 'That sign-in did not check out. Try again.')
     if (payload.email_verified !== true) {
       throw new SignInError('email_unverified', 'Google has not verified that email address, so it cannot be used here.')
     }
     // No nonce cookie: the login page was loaded too long ago (or in another
     // browser). A reload issues a fresh one.
     if (!nonce) throw new SignInError('sign_in_expired', 'The sign-in page timed out. Reload it and try again.')
-    if (!safeEqual(String(payload.nonce ?? ''), nonce)) {
+    if (typeof payload.nonce !== 'string' || !safeEqual(payload.nonce, nonce)) {
       throw new SignInError('bad_nonce', 'That sign-in was not started from this page. Reload it and try again.')
     }
-    return { sub: payload.sub, email: String(payload.email), name: typeof payload.name === 'string' ? payload.name : null }
+    return { sub: payload.sub, email: payload.email, name: typeof payload.name === 'string' ? payload.name : null }
   }
 }

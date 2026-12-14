@@ -67,6 +67,18 @@ test('the refusal matrix: wrong audience, issuer, key, alg, expiry, email, nonce
   await refused(`${enc({ alg: 'none' })}.${enc({ iss: 'https://accounts.google.com', aud: CLIENT_ID, sub: '1', email: OWNER, email_verified: true, nonce: 'n-0', exp: now + 600, iat: now })}.`, 'bad_token', 'alg none')
 })
 
+test('a claim the gate reads is taken only as the type Google issues — never coerced', async () => {
+  // String(['a@b']) is 'a@b': an array email (or nonce) must not pass as the
+  // address (or nonce) it spells.
+  await refused(await google.token({ email: [OWNER] }), 'bad_token', 'an array email')
+  await refused(await google.token({ email: { address: OWNER } }), 'bad_token', 'an object email')
+  await refused(await google.token({ email: 12345 }), 'bad_token', 'a number email')
+  await refused(await google.token({ email: '' }), 'bad_token', 'an empty email')
+  await refused(await google.token({ nonce: ['n-0'] }), 'bad_nonce', 'an array nonce')
+  await refused(await google.token({ sub: 1000000000001 }), 'bad_token', 'a number sub')
+  await refused(await google.token({ email_verified: 1 }), 'email_unverified', 'a number is not true')
+})
+
 test('a minute of clock skew is tolerated, not more', async () => {
   const now = Math.floor(Date.now() / 1000)
   assert.ok(await verify(await google.token({ exp: now - 30, iat: now - 3630 }), expect), '30 s past exp is skew')

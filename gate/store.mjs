@@ -9,7 +9,9 @@
 // Accounts are keyed by Google's `sub`, not the email: one Google identity is
 // one account even if its address changes, and an address later reused by a
 // different Google account does not inherit somebody else's data. The email
-// is kept (and refreshed at each sign-in) because the allowlist is by email.
+// is kept (and refreshed at each sign-in) because the allowlist is by email,
+// and it pins the address to that account: a different Google account
+// signing in with it is refused, not given an account of its own (`pinOf`).
 //
 // Sessions are stored as the SHA-256 of the cookie's token, never the token:
 // reading sessions.json (a backup, a stray `cat`) does not sign anybody in.
@@ -99,6 +101,26 @@ export async function openStore(home, { clock = Date.now } = {}) {
     }
   }
 
+  /**
+   * The account `email` is pinned to: the first Google account that signed
+   * in with it (the earliest record holding that address). Access follows
+   * the email but an account follows the `sub`, so without the pin a second
+   * Google account presenting an allowlisted address — a recycled address, a
+   * non-Gmail one Google verified twice, the owner's address under any other
+   * account — would get an account of its own (the owner's: full owner
+   * access). The owner moves or resets a pin by editing users.json with the
+   * gate stopped (README, "Sharing it"). Null when nobody has it yet.
+   * @returns {{sub: string, user: {id: string, email: string, createdAt: string}} | null}
+   */
+  function pinOf(email) {
+    let pin = null
+    for (const [sub, user] of users) {
+      if (user.email !== email) continue
+      if (!pin || String(user.createdAt ?? '') < String(pin.user.createdAt ?? '')) pin = { sub, user }
+    }
+    return pin
+  }
+
   return {
     usersFile,
     sessionsFile,
@@ -109,6 +131,14 @@ export async function openStore(home, { clock = Date.now } = {}) {
     userById(id) {
       for (const [sub, u] of users) if (u.id === id) return { sub, user: u }
       return null
+    },
+
+    /** Whether the account of `sub` is the one its email is pinned to — false
+     *  for a second account made with the same address before there was a
+     *  pin (its sessions no longer count). */
+    holdsEmail(sub) {
+      const user = users.get(sub)
+      return !!user && pinOf(user.email)?.sub === sub
     },
 
     /** Every account, as `{ sub, user }`. */
@@ -122,9 +152,14 @@ export async function openStore(home, { clock = Date.now } = {}) {
       return !!s && s.expiresAt > clock()
     },
 
-    /** The account for a verified Google identity, created on first sign-in.
-     *  Returns `{ user, created }`. */
+    /**
+     * The account for a verified Google identity, created on first sign-in.
+     * Returns `{ user, created }` — or `{ taken: { id } }`, writing nothing,
+     * when `email` is pinned to another Google account (see `pinOf`).
+     */
     async upsertUser({ sub, email }) {
+      const pin = pinOf(email)
+      if (pin && pin.sub !== sub) return { taken: { id: pin.user.id } }
       const existing = users.get(sub)
       if (existing) {
         if (existing.email !== email) {

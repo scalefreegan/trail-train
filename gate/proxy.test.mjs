@@ -6,10 +6,12 @@
 // body, and nothing the client made up about where it came from.
 
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import net from 'node:net'
 import { test } from 'node:test'
 
 import { startGate } from './harness.mjs'
+import { proxyHttp, proxyUpgrade } from './proxy.mjs'
 
 /** Raw bytes to the gate; resolves with everything read until it closes (or `ms`). */
 function raw(port, text, ms = 800) {
@@ -120,4 +122,97 @@ test('every proxied request and upgrade carries the backend\'s token; a client\'
   assert.deepEqual(statuses(out), [101])
   const up = g.backend.seen.find((s) => s.upgrade)
   assert.equal(up.headers['x-trail-backend-token'], 'token-of-owner')
+})
+
+// ---------- a backend that does not answer ----------
+
+/** A gate stand-in that proxies everything to `port` with short timeouts. */
+async function miniGate(t, port, o = {}) {
+  const server = http.createServer((req, res) => proxyHttp(req, res, { port, token: 't' }, {
+    proto: 'http',
+    connectTimeoutMs: 300,
+    headersTimeoutMs: 300,
+    onUnreachable: () => { res.writeHead(503); res.end('unreachable') },
+    onTimeout: (phase) => { res.writeHead(504); res.end(`timeout:${phase}`) },
+    ...o,
+  }))
+  server.on('upgrade', (req, socket, head) => proxyUpgrade(req, socket, head, { port, token: 't' }, { proto: 'http', connectTimeoutMs: 300, headersTimeoutMs: 300 }))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()) }))
+  return server.address().port
+}
+
+/** A backend whose process is stuck: the kernel accepts, nothing ever answers. */
+async function stuckBackend(t) {
+  const srv = net.createServer((s) => { s.on('error', () => {}); s.resume() })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const sockets = new Set()
+  srv.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)) })
+  t.after(() => new Promise((r) => { for (const s of sockets) s.destroy(); srv.close(() => r()) }))
+  return srv.address().port
+}
+
+/** GET through the gate; gives up (status 'hung') after `ms`. */
+function get(port, p, { ms = 3000, headers = {} } = {}) {
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, path: p, headers, agent: false }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.on('error', (e) => resolve({ status: `ERR ${e.code}` }))
+    req.setTimeout(ms, () => { req.destroy(); resolve({ status: 'hung' }) })
+    req.end()
+  })
+}
+
+test('a backend that never starts its answer is given up on: 504, not a request that hangs', async (t) => {
+  const gate = await miniGate(t, await stuckBackend(t))
+  const t0 = Date.now()
+  const r = await get(gate, '/api/settings')
+  assert.deepEqual(r, { status: 504, body: 'timeout:headers' })
+  assert.ok(Date.now() - t0 < 2000, `answered in ${Date.now() - t0} ms`)
+})
+
+test('the timeout is only until the answer starts: a quiet SSE stream and a slow upload both go through', async (t) => {
+  const backend = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      if (req.url === '/stream') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: one\n\n')
+        // quiet for longer than the headers timeout, then more
+        setTimeout(() => res.end('data: two\n\n'), 800)
+        return
+      }
+      res.end(`got ${body.length}`)
+    })
+  })
+  await new Promise((r) => backend.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => { backend.closeAllConnections?.(); backend.close(() => r()) }))
+  const gate = await miniGate(t, backend.address().port)
+
+  assert.deepEqual(await get(gate, '/stream'), { status: 200, body: 'data: one\n\ndata: two\n\n' })
+
+  const upload = await new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port: gate, method: 'POST', path: '/upload', agent: false, headers: { 'content-length': 30 } }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.on('error', (e) => resolve({ status: `ERR ${e.code}` }))
+    let sent = 0
+    const tick = setInterval(() => {
+      req.write('x'.repeat(5))
+      if ((sent += 5) >= 30) { clearInterval(tick); req.end() }
+    }, 150) // 900 ms to send it all, three times the timeout
+  })
+  assert.deepEqual(upload, { status: 200, body: 'got 30' })
+})
+
+test('a WebSocket handshake to a backend that never answers it is refused 504', async (t) => {
+  const gate = await miniGate(t, await stuckBackend(t))
+  const out = await raw(gate, 'GET /hmr HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n', 2500)
+  assert.deepEqual(statuses(out), [504])
 })
