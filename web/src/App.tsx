@@ -1326,13 +1326,19 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   onSettings: boolean;
 }) {
   const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote } = useRefresh();
-  const { fetchedAt, currentWeek } = useStrava();
-  const { race, viewing, totalWeeks } = useBlockConfig();
+  const { fetchedAt, currentWeek, loading: stravaLoading } = useStrava();
+  const { race, viewing, totalWeeks, mode } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
   // folder on screen a tune-up, and does it carry a nutrition.json?
   const { activeRace } = useActiveRace();
   const views = appViews(race, fuelViewHidden(activeRace));
+  // the snapshot's own time, else this page's last resync; neither (a new
+  // person before their first sync) is said as such, never made up
   const stamp = fetchedAt ? fetchedAt.getTime() : lastSync;
+  const syncLabel = stamp != null ? `synced ${relativeAgo(stamp)}` : stravaLoading ? "" : "not synced yet";
+  // A race's block has its own calendar; the rolling window's "week 12 / 12"
+  // only means something once there are runs in it.
+  const showBlockWeek = mode === "race" || fetchedAt != null;
   // null in generic mode — every countdown below is gated on it, not faked —
   // and null while browsing, where "race in -371 days" is both useless and a
   // claim that this race is the one being trained for.
@@ -1467,7 +1473,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
 
         {/* mid stats */}
         <div className="commandbar-mid">
-          <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />
+          {showBlockWeek && <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />}
           {race && dleft != null && (
             racePast ? (
               <BarStat label="race day" value="has passed" />
@@ -1492,7 +1498,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
           >
             {syncing
               ? (currentStep ? `${currentStep}… ${lastLog || ""}` : "starting…")
-              : `synced ${relativeAgo(stamp)}`}
+              : syncLabel}
           </span>
           {!syncing && failedSteps.length > 0 && (
             <span

@@ -31,7 +31,9 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const { system } = useUnits();
   const [key, setKey] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const [lastSync, setLastSync] = useState(() => Date.now() - 12 * 60 * 1000);
+  // null until a resync on this page finishes: the top bar's "synced …" is
+  // the Strava snapshot's own time, and with no snapshot it must not invent one
+  const [lastSync, setLastSync] = useState<number | null>(null);
   const [status, setStatus] = useState<Partial<Record<RefreshStep, StepStatus>>>({});
   const [currentStep, setCurrentStep] = useState<RefreshStep | null>(null);
   const [lastLog, setLastLog] = useState("");
