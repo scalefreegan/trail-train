@@ -15,8 +15,8 @@
 //   - not expired (a minute of clock skew allowed)
 //   - email_verified is literally true — the allowlist is by email, so an
 //     unverified address is a claim anybody could make
-//   - nonce is one the tt_nonce cookie holds: the nonces of the last few
-//     login pages this browser loaded (several tabs can be on that page at
+//   - nonce is one the tt_nonce_* cookies hold: a cookie per login page, for
+//     the last few this browser loaded (several tabs can be on that page at
 //     once, and each must be able to sign in) — and, checked by the caller
 //     with createNonces, one this gate issued and nobody has used
 //
@@ -166,6 +166,9 @@ export function createNonces({ home, ttlMs = 30 * 60_000, max = 10_000, clock = 
       const now = clock()
       return at !== null && now - at <= ttlMs && at - now <= NONCE_SKEW_MS && !spent.has(nonce)
     },
+    /** When `nonce` was issued (ms since the epoch), if this gate issued it
+     *  exactly as written; else null. */
+    issuedAt,
     /** How many used nonces are remembered. */
     get spentCount() { return spent.size },
     /** Settle the queued writes (tests, shutdown). */

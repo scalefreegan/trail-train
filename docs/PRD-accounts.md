@@ -121,14 +121,18 @@ logs/<id>.log      backend stdout/stderr
   (`https://accounts.google.com/gsi/client`, popup mode), the same pattern as
   `schoolhouse-arcade/web/src/arcade/SignIn.tsx`. The **nonce is
   server-issued**: the page response sets a short-lived httpOnly
-  `tt_nonce` cookie and passes the same value to `google.accounts.id.initialize`.
-  The cookie keeps the last eight pages' unused nonces (dot-separated), so
-  every sign-in page open in a browser can sign in, not only the last loaded.
+  `tt_nonce_<first 8 characters of the nonce>` cookie (Path=/__gate,
+  SameSite=Strict, Max-Age 30 minutes) and passes the same value to
+  `google.accounts.id.initialize`. Each page has a cookie of its own, and no
+  response rewrites another page's: a page load clears only nonces that can
+  no longer sign in and the oldest past the newest eight, a sign-in clears
+  only the one it spent. So every sign-in page open in a browser can sign in,
+  including tabs that all load at the same moment when a session ends.
 - `POST /__gate/google { credential }` verifies the ID token with `jose`
   (`createRemoteJWKSet("https://www.googleapis.com/oauth2/v3/certs")`,
   issuer `https://accounts.google.com` or `accounts.google.com`,
   audience = `googleClientId`, `email_verified === true`,
-  `nonce` one of the `tt_nonce` cookie's, issued by this gate and spent once), checks the allowlist, creates the account
+  `nonce` one of the `tt_nonce_*` cookies', issued by this gate and spent once), checks the allowlist, creates the account
   and its root on first sign-in, and starts a session.
 - Session: 32 random bytes, cookie `tt_session` (HttpOnly, SameSite=Lax,
   Path=/, Secure when the request came in over an https origin), stored as
@@ -149,7 +153,7 @@ logs/<id>.log      backend stdout/stderr
   starts with the gate). While it boots, navigations get a "starting your
   app…" page that refreshes. Crashed backends restart with backoff. The gate
   stops its children when it exits.
-- Forwarded requests: `tt_session` / `tt_nonce` stripped from `Cookie`,
+- Forwarded requests: `tt_session` / `tt_nonce_*` (every `tt_` cookie) stripped from `Cookie`,
   `Host` rewritten to the backend's loopback address. Backends listen on
   loopback only.
 

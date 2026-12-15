@@ -7,6 +7,9 @@ import net from 'node:net'
 
 export const SESSION_COOKIE = 'tt_session'
 export const NONCE_COOKIE = 'tt_nonce'
+/** Each sign-in page's nonce has a cookie of its own, named for the nonce's
+ *  first (random) characters, so no page load rewrites another page's. */
+export const nonceCookieName = (nonce) => `${NONCE_COOKIE}_${String(nonce).slice(0, 8)}`
 
 /** First value wins for a repeated name, like most servers. */
 export function parseCookies(header) {

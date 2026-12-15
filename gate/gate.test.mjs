@@ -14,8 +14,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 
 import { createNonces } from './google.mjs'
-import { createThrottle } from './http-util.mjs'
-import { cookieAttrs, cookieValue, startGate } from './harness.mjs'
+import { createThrottle, nonceCookieName } from './http-util.mjs'
+import { cookieAttrs, cookieJar, cookieValue, nonceCookieHeader, pageNonce, startGate } from './harness.mjs'
 import { FRIEND, OWNER, TAILNET, googleStandIn } from './testkit.mjs'
 
 const NAV = { 'sec-fetch-mode': 'navigate', accept: 'text/html' }
@@ -36,15 +36,15 @@ test('the login page: CSP for Google\'s button only, a fresh httpOnly nonce, the
   assert.equal(page.headers['cross-origin-opener-policy'], 'same-origin-allow-popups')
   assert.doesNotMatch(page.text, /<script>|<style>|style="/, 'nothing inline for the CSP to have to allow')
 
-  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  const nonce = pageNonce(page.headers['set-cookie'])
   assert.match(nonce, /^[A-Za-z0-9_-]{54}$/)
-  assert.deepEqual(cookieAttrs(page.headers['set-cookie'], 'tt_nonce'), ['path=/__gate', 'max-age=1800', 'httponly', 'samesite=strict'])
+  assert.deepEqual(cookieAttrs(page.headers['set-cookie'], nonceCookieName(nonce)), ['path=/__gate', 'max-age=1800', 'httponly', 'samesite=strict'])
   assert.ok(page.text.includes(`data-nonce="${nonce}"`))
   assert.ok(page.text.includes('data-client-id="1234567890-test.apps.googleusercontent.com"'))
   assert.ok(page.text.includes('data-next="/race?tab=fuel"'))
 
   const again = await g.call({ path: '/__gate/login', headers: NAV })
-  assert.notEqual(cookieValue(again.headers['set-cookie'], 'tt_nonce'), nonce, 'a new nonce per page load')
+  assert.notEqual(pageNonce(again.headers['set-cookie']), nonce, 'a new nonce per page load')
 
   const js = await g.call({ path: '/__gate/login.js' })
   assert.equal(js.status, 200)
@@ -55,12 +55,12 @@ test('the login page: CSP for Google\'s button only, a fresh httpOnly nonce, the
 
 test('the owner signs in: a session cookie with the PRD\'s flags, the nonce cleared, no root made', async (t) => {
   const g = await startGate(t)
-  const { res, session } = await g.signIn({ email: OWNER, sub: 'owner-sub' }, { next: '/#/race' })
+  const { res, session, nonce } = await g.signIn({ email: OWNER, sub: 'owner-sub' }, { next: '/#/race' })
   assert.equal(res.status, 200, res.text)
   assert.deepEqual(res.json, { ok: true, next: '/#/race' })
   assert.match(session, /^[A-Za-z0-9_-]{43}$/)
   assert.deepEqual(cookieAttrs(res.headers['set-cookie'], 'tt_session'), ['path=/', 'max-age=2592000', 'httponly', 'samesite=lax'])
-  assert.deepEqual(cookieAttrs(res.headers['set-cookie'], 'tt_nonce'), ['path=/__gate', 'max-age=0', 'httponly', 'samesite=strict'], 'single use')
+  assert.deepEqual(cookieAttrs(res.headers['set-cookie'], nonceCookieName(nonce)), ['path=/__gate', 'max-age=0', 'httponly', 'samesite=strict'], 'single use')
 
   const me = await g.call({ path: '/__gate/me', headers: { cookie: `tt_session=${session}` } })
   assert.deepEqual(me.json, { email: OWNER, owner: true, dailyAgentRuns: null })
@@ -108,24 +108,24 @@ test('not on the list: told it is invite-only, and nothing is written about them
 test('sign-in refusals over HTTP: no nonce cookie, someone else\'s nonce, a bad token, not JSON, wrong origin', async (t) => {
   const g = await startGate(t)
   const post = (headers, body) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', ...headers }, body })
-  const abc = cookieValue((await g.call({ path: '/__gate/login' })).headers['set-cookie'], 'tt_nonce')
+  const abc = pageNonce((await g.call({ path: '/__gate/login' })).headers['set-cookie'])
   const token = await g.google.token({ nonce: abc })
 
   let r = await post({}, { credential: token })
   assert.deepEqual([r.status, r.json.code], [401, 'sign_in_expired'])
-  r = await post({ cookie: 'tt_nonce=different' }, { credential: token })
+  r = await post({ cookie: nonceCookieHeader('different') }, { credential: token })
   assert.deepEqual([r.status, r.json.code], [401, 'bad_nonce'])
-  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: 'garbage' })
+  r = await post({ cookie: nonceCookieHeader(abc) }, { credential: 'garbage' })
   assert.deepEqual([r.status, r.json.code], [401, 'bad_token'])
-  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: await g.google.token({ nonce: abc, email_verified: false }) })
+  r = await post({ cookie: nonceCookieHeader(abc) }, { credential: await g.google.token({ nonce: abc, email_verified: false }) })
   assert.deepEqual([r.status, r.json.code], [401, 'email_unverified'])
-  r = await post({ cookie: `tt_nonce=${abc}`, 'content-type': 'text/plain' }, { credential: token })
+  r = await post({ cookie: nonceCookieHeader(abc), 'content-type': 'text/plain' }, { credential: token })
   assert.equal(r.status, 415)
-  r = await post({ cookie: `tt_nonce=${abc}` }, '{not json')
+  r = await post({ cookie: nonceCookieHeader(abc) }, '{not json')
   assert.equal(r.status, 400)
-  r = await post({ cookie: `tt_nonce=${abc}`, origin: 'https://evil.example' }, { credential: token })
+  r = await post({ cookie: nonceCookieHeader(abc), origin: 'https://evil.example' }, { credential: token })
   assert.equal(r.status, 403, 'a cross-site page cannot post a credential in')
-  r = await post({ cookie: `tt_nonce=${abc}` }, { credential: token })
+  r = await post({ cookie: nonceCookieHeader(abc) }, { credential: token })
   assert.equal(r.status, 200, 'refusals before the token checked out spent nothing: the same token with everything right does sign in')
 })
 
@@ -156,10 +156,10 @@ test('an email is one account: a second Google account with an allowlisted addre
 
 test('an oversized sign-in body is answered 413, not with a dropped connection', async (t) => {
   const g = await startGate(t)
-  const abc = cookieValue((await g.call({ path: '/__gate/login' })).headers['set-cookie'], 'tt_nonce')
+  const abc = pageNonce((await g.call({ path: '/__gate/login' })).headers['set-cookie'])
   for (const size of [20_000, 2_000_000]) {
     const body = JSON.stringify({ credential: 'a'.repeat(size) })
-    const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), cookie: `tt_nonce=${abc}` }, body })
+    const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), cookie: nonceCookieHeader(abc) }, body })
       .catch((e) => ({ status: `ERR ${e.code}` }))
     assert.equal(r.status, 413, `a ${size}-byte body`)
     assert.equal(r.json?.code, 'bad_request')
@@ -184,9 +184,9 @@ test('a credential signs in once: replayed with the nonce read out of it, or wit
   const { res } = await g.signIn({ email: FRIEND, sub: 'friend-sub' })
   assert.equal(res.status, 200)
   const page = await g.call({ path: '/__gate/login' })
-  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  const nonce = pageNonce(page.headers['set-cookie'])
   const credential = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce })
-  const post = (n, c = credential) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${n}` }, body: { credential: c } })
+  const post = (n, c = credential) => g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: nonceCookieHeader(n) }, body: { credential: c } })
   assert.equal((await post(nonce)).status, 200, 'the real sign-in')
   // Somebody who captured the credential never saw the page: they read the
   // nonce out of the token's own payload and set the cookie themselves.
@@ -205,12 +205,12 @@ test('a flood of login-page loads from one client does not cost another person t
   // A small book (50) so the flood is quick; the gate's own is 10,000.
   const g = await startGate(t, { nonces: (home) => createNonces({ home, max: 50 }) })
   const page = await g.call({ path: '/__gate/login', headers: { 'x-forwarded-for': '100.64.0.1' } })
-  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+  const nonce = pageNonce(page.headers['set-cookie'])
   for (let i = 0; i < 120; i++) {
     assert.equal((await g.call({ path: '/__gate/login', headers: { 'x-forwarded-for': '100.64.0.66' } })).status, 200)
   }
   const credential = await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce })
-  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}`, 'x-forwarded-for': '100.64.0.1' }, body: { credential } })
+  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: nonceCookieHeader(nonce), 'x-forwarded-for': '100.64.0.1' }, body: { credential } })
   assert.equal(r.status, 200, r.text)
 })
 
@@ -235,7 +235,7 @@ test('with the book of used nonces full, sign-in is refused plainly — and a us
   assert.equal(second.res.json.code, 'sign_in_busy')
   assert.match(second.res.json.error, /too many sign-ins/)
   assert.equal(second.session, undefined)
-  const replay = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${first.nonce}` }, body: { credential: await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce: first.nonce }) } })
+  const replay = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: nonceCookieHeader(first.nonce) }, body: { credential: await g.google.token({ email: FRIEND, sub: 'friend-sub', nonce: first.nonce }) } })
   assert.deepEqual([replay.status, replay.json.code], [401, 'sign_in_expired'])
 })
 
@@ -315,7 +315,7 @@ test('over the https origin the session cookie is Secure', async (t) => {
   assert.equal(res.status, 200, res.text)
   assert.ok(cookieAttrs(res.headers['set-cookie'], 'tt_session').includes('secure'))
   const page = await g.call({ path: '/__gate/login', headers: { host } })
-  assert.ok(cookieAttrs(page.headers['set-cookie'], 'tt_nonce').includes('secure'))
+  assert.ok(cookieAttrs(page.headers['set-cookie'], nonceCookieName(pageNonce(page.headers['set-cookie']))).includes('secure'))
 })
 
 test('proxying: method, path, body and status pass through; Host is loopback; tt_* cookies stay behind', async (t) => {
@@ -537,8 +537,8 @@ test('a key set from another run cannot sign anybody in', async (t) => {
   const g = await startGate(t)
   const impostor = await googleStandIn()
   const page = await g.call({ path: '/__gate/login' })
-  const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
-  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: `tt_nonce=${nonce}` }, body: { credential: await impostor.token({ nonce }) } })
+  const nonce = pageNonce(page.headers['set-cookie'])
+  const r = await g.call({ method: 'POST', path: '/__gate/google', headers: { 'content-type': 'application/json', cookie: nonceCookieHeader(nonce) }, body: { credential: await impostor.token({ nonce }) } })
   assert.equal(r.status, 401)
   assert.equal(r.json.code, 'bad_token')
 })
@@ -605,61 +605,121 @@ test('while the crew shell is still being built, a friend gets the "starting" an
   assert.equal(spec.env.TRAIL_CREW_SHELL, '/tmp/crew-shell/crew.html', 'started with the shell once it was there')
 })
 
+/** One browser's sign-in pages, through its cookie jar. */
+function browser(g) {
+  const jar = cookieJar()
+  const nonceOf = (page) => page.text.match(/data-nonce="([^"]+)"/)[1]
+  const load = (cookie) => g.call({ path: '/__gate/login', headers: { cookie: cookie || undefined } })
+  return {
+    jar,
+    async load() {
+      const page = await load(jar.header())
+      jar.take(page.headers['set-cookie'])
+      return nonceOf(page)
+    },
+    /** `n` tabs sent to sign-in at the same moment: every request carries the
+     *  jar as it was, and their responses' cookies land in the order given. */
+    async loadAtOnce(n, order = (pages) => pages) {
+      const cookie = jar.header()
+      const pages = await Promise.all(Array.from({ length: n }, () => load(cookie)))
+      for (const p of order(pages)) jar.take(p.headers['set-cookie'])
+      return pages.map(nonceOf)
+    },
+    async post(nonce, extra = {}) {
+      const res = await g.call({
+        method: 'POST', path: '/__gate/google',
+        headers: { 'content-type': 'application/json', cookie: jar.header() },
+        body: { credential: await g.google.token({ nonce, ...extra }), next: '/' },
+      })
+      jar.take(res.headers['set-cookie'])
+      return res
+    },
+  }
+}
+
 test('several sign-in pages open in one browser: each can sign in, each nonce still only once', async (t) => {
   const g = await startGate(t)
-  // The browser's jar: each page load replaces the cookie with what it sets.
-  let jar = ''
-  const load = async () => {
-    const page = await g.call({ path: '/__gate/login', headers: jar ? { cookie: `tt_nonce=${jar}` } : {} })
-    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
-    return page.text.match(/data-nonce="([^"]+)"/)[1]
-  }
-  const post = async (nonce, extra = {}) => {
-    const res = await g.call({
-      method: 'POST', path: '/__gate/google',
-      headers: { 'content-type': 'application/json', cookie: `tt_nonce=${jar}` },
-      body: { credential: await g.google.token({ nonce, ...extra }), next: '/' },
-    })
-    const set = cookieValue(res.headers['set-cookie'], 'tt_nonce')
-    if (set !== undefined) jar = set
-    return res
-  }
-  const tab1 = await load()
-  const tab2 = await load()
-  const tab3 = await load()
+  const b = browser(g)
+  const tab1 = await b.load()
+  const tab2 = await b.load()
+  const tab3 = await b.load()
   assert.equal(new Set([tab1, tab2, tab3]).size, 3)
-  assert.deepEqual(jar.split('.'), [tab3, tab2, tab1], 'the cookie holds all three, newest first')
+  assert.deepEqual(b.jar.names().sort(), [tab1, tab2, tab3].map(nonceCookieName).sort(), 'a cookie per page')
 
-  const first = await post(tab1)
+  const first = await b.post(tab1)
   assert.equal(first.status, 200, JSON.stringify(first.json))
   assert.ok(cookieValue(first.headers['set-cookie'], 'tt_session'))
-  assert.deepEqual(jar.split('.'), [tab3, tab2], 'the one used is gone from the cookie; the others stay')
-  assert.equal((await post(tab2)).status, 200, 'the second tab signs in too')
-  assert.deepEqual(jar.split('.'), [tab3])
+  assert.deepEqual(cookieAttrs(first.headers['set-cookie'], nonceCookieName(tab1)), ['path=/__gate', 'max-age=0', 'httponly', 'samesite=strict'], 'the one used is cleared')
+  assert.equal(b.jar.get(nonceCookieName(tab2)), tab2, 'the others stay')
+  assert.equal(b.jar.get(nonceCookieName(tab3)), tab3)
+  assert.equal((await b.post(tab2)).status, 200, 'the second tab signs in too')
 
-  // Still once each: tab 1's nonce, replayed with the cookie put back, is spent.
-  jar = [tab3, tab1].join('.')
-  const replay = await post(tab1)
+  // Still once each: tab 1's nonce, replayed with its cookie put back, is spent.
+  b.jar.set(nonceCookieName(tab1), tab1)
+  const replay = await b.post(tab1)
   assert.equal(replay.status, 401)
   assert.equal(replay.json.code, 'sign_in_expired')
-  assert.equal(jar, tab3, 'the spent one is dropped, the live one kept')
+  assert.equal(b.jar.get(nonceCookieName(tab1)), undefined, 'the spent one is cleared again')
   // A nonce this browser was never given is still not one it can use.
   const elsewhere = (await g.call({ path: '/__gate/login' })).text.match(/data-nonce="([^"]+)"/)[1]
-  assert.equal((await post(elsewhere)).json.code, 'bad_nonce')
-  const last = await post(tab3)
+  assert.equal((await b.post(elsewhere)).json.code, 'bad_nonce')
+  const last = await b.post(tab3)
   assert.equal(last.status, 200, 'and the last tab still can')
-  assert.ok(cookieAttrs(last.headers['set-cookie'], 'tt_nonce').includes('max-age=0'), 'the last one used clears the cookie')
+  assert.deepEqual(b.jar.names().filter((n) => n.startsWith('tt_nonce')), [], 'no nonce cookie left')
 })
 
-test('the nonce cookie keeps only the last few pages, and only nonces that could still sign in', async (t) => {
-  const g = await startGate(t)
-  let jar = 'made-up.' + 'x'.repeat(54)
-  const seen = []
-  for (let i = 0; i < 12; i++) {
-    const page = await g.call({ path: '/__gate/login', headers: { cookie: `tt_nonce=${jar}` } })
-    jar = cookieValue(page.headers['set-cookie'], 'tt_nonce')
-    seen.unshift(page.text.match(/data-nonce="([^"]+)"/)[1])
+test('sign-in pages that load at the same moment can each sign in', async (t) => {
+  // A session that ends sends every open app tab to sign-in at once: their
+  // requests all carry the same cookies, and whichever response the browser
+  // processes last must not void the others' nonces.
+  for (const order of [(p) => p, (p) => [...p].reverse()]) {
+    const g = await startGate(t)
+    const b = browser(g)
+    await b.load()
+    const tabs = await b.loadAtOnce(3, order)
+    for (const tab of tabs) {
+      const r = await b.post(tab)
+      assert.equal(r.status, 200, `tab ${tabs.indexOf(tab) + 1}: ${JSON.stringify(r.json)}`)
+    }
   }
-  assert.deepEqual(jar.split('.'), seen.slice(0, 8), 'the eight newest, nothing made up')
-  assert.ok(jar.length < 600)
+})
+
+test('a sign-in POST leaves the nonce of a page that loaded meanwhile alone', async (t) => {
+  const g = await startGate(t)
+  const b = browser(g)
+  const tab1 = await b.load()
+  // Tab 2's page loads while tab 1's sign-in is in flight: the POST carries
+  // the jar from before tab 2's cookie arrived, and its response lands last.
+  const before = b.jar.header()
+  const tab2 = await b.load()
+  const res = await g.call({
+    method: 'POST', path: '/__gate/google',
+    headers: { 'content-type': 'application/json', cookie: before },
+    body: { credential: await g.google.token({ nonce: tab1 }), next: '/' },
+  })
+  assert.equal(res.status, 200)
+  b.jar.take(res.headers['set-cookie'])
+  assert.equal((await b.post(tab2)).status, 200, 'tab 2 can still sign in')
+})
+
+test('the nonce cookies keep only the last few pages, and only nonces that could still sign in', async (t) => {
+  // A second between page loads, so "newest" is never a tie within one millisecond.
+  let now = Date.now()
+  const g = await startGate(t, { nonces: (home) => createNonces({ home, clock: () => (now += 1000) }) })
+  const b = browser(g)
+  b.jar.set('tt_nonce_madeupxx', 'made-up')
+  b.jar.set(`tt_nonce_${'x'.repeat(8)}`, 'x'.repeat(54))
+  b.jar.set('tt_nonce', 'an.old.list')
+  const seen = []
+  for (let i = 0; i < 12; i++) seen.unshift(await b.load())
+  assert.deepEqual(b.jar.names().sort(), seen.slice(0, 8).map(nonceCookieName).sort(), 'the eight newest, nothing made up, no old list')
+  assert.ok(b.jar.header().length < 800)
+  // A cookie under another page's name does not count for that page.
+  const g2 = await startGate(t)
+  const c = browser(g2)
+  const mine = await c.load()
+  const other = (await g2.call({ path: '/__gate/login' })).text.match(/data-nonce="([^"]+)"/)[1]
+  c.jar.set('tt_nonce_zzzzzzzz', other)
+  assert.equal((await c.post(other)).json.code, 'bad_nonce')
+  assert.equal((await c.post(mine)).status, 200, 'its own page still signs in')
 })
