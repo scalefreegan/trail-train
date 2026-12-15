@@ -927,7 +927,10 @@ prints a template. Fill it in like this (mode 600 is plenty):
   The gate refuses any host not listed here.
 - `connectOrigin` (optional): the origin Strava, Oura and Google send
   people back to after **Connect**, so it is the one redirect address you
-  register with them (steps 3–5). It must be one of `origins`. Left out, it
+  register with them (steps 3–5). It must be one of `origins`, and an
+  `https` one other people can reach: the gate refuses a `localhost` or
+  plain `http` one, since every Connect would then go to that person's own
+  machine. Left out, it
   is the first `https` one, your tailnet URL (Strava, which always accepts
   localhost, stays on localhost if you press Connect there). Pressing
   Connect anywhere else, say on the Mac itself at `localhost`, goes through

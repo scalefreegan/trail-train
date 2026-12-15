@@ -642,14 +642,15 @@ test('gate.json connectOrigin picks the callback origin, for every provider or p
   const net = providers()
   const g2 = await startGate(t, { fetch: net.fetch })
   ownerApps(g2)
-  g2.rewriteConfig({ connectOrigin: { google: g2.local } })
+  const other = 'https://other-mac.example-tailnet.ts.net'
+  g2.rewriteConfig({ origins: [g2.local, TAILNET, other], connectOrigin: { google: other } })
   const { session } = await g2.signIn({}, { headers: { host: new URL(TAILNET).host, origin: TAILNET } })
   const viaTailnet = (svc) => begin(g2, session, svc, { host: new URL(TAILNET).host })
   const auth = await viaTailnet('google')
-  assert.equal(auth.searchParams.get('redirect_uri'), `${g2.local}/__gate/connect/google/callback`, 'as configured')
+  assert.equal(auth.searchParams.get('redirect_uri'), `${other}/__gate/connect/google/callback`, 'as configured')
   assert.equal((await viaTailnet('oura')).searchParams.get('redirect_uri'), `${TAILNET}/__gate/connect/oura/callback`, 'the default for the rest')
   const params = { code: 'google-code', state: auth.searchParams.get('state') }
-  const bounce = await land(g2, undefined, 'google', params, { cookie: undefined })
+  const bounce = await land(g2, undefined, 'google', params, { host: new URL(other).host, cookie: undefined })
   assert.equal(bounce.headers.location, `${TAILNET}/__gate/connect/google/callback?${new URLSearchParams(params)}`, 'back to the tailnet, where Connect was pressed')
 
   g2.rewriteConfig({ connectOrigin: TAILNET })

@@ -105,7 +105,11 @@ logs/<id>.log      backend stdout/stderr
 - With no `gate.json`, the gate refuses to start and says what to create.
 - `connectOrigin` (optional): the origin whose `/__gate/connect/<svc>/callback`
   the providers send people back to, i.e. the one redirect URI to register
-  with each. One of `origins`; either a string (every provider) or
+  with each. One of `origins`, and an https, non-loopback one: a localhost,
+  127.x, `[::1]` or plain-http value is a config error naming `connectOrigin`
+  (or `connectOrigin.<svc>`), like any other invalid gate.json,
+  because every Connect is sent there and a friend's would land on their own
+  machine. Either a string (every provider) or
   `{ "google": …, "oura": …, "strava": … }`. Unset, it is the first https
   origin in `origins` (the tailnet one), except that Strava, which always
   accepts a localhost callback, keeps a Connect pressed on localhost there;
