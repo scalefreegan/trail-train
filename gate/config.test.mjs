@@ -18,6 +18,8 @@ const good = () => ({
   users: [{ email: FRIEND, dailyAgentRuns: 3 }, { email: 'Other@Example.Test' }],
 })
 
+const OTHER = 'https://other-mac.example-tailnet.ts.net'
+
 test('a good config is normalized: origins bare, emails lower-case, defaults filled', () => {
   const c = validateConfig({ ...good(), origins: ['http://localhost:38100/', `${TAILNET}/some/path`] })
   assert.deepEqual(c.origins, ['http://localhost:38100', TAILNET])
@@ -119,7 +121,14 @@ test('TRAIL_GATE_HOME must be absolute; the default is ~/.trail-train', () => {
 test('connectOrigin: one of the origins, for every provider or per provider; anything else is named', () => {
   assert.deepEqual(validateConfig(good()).connectOrigins, { strava: null, oura: null, google: null }, 'unset: the defaults below')
   assert.deepEqual(validateConfig({ ...good(), connectOrigin: `${TAILNET}/` }).connectOrigins, { strava: TAILNET, oura: TAILNET, google: TAILNET })
-  assert.deepEqual(validateConfig({ ...good(), connectOrigin: { google: 'http://localhost:38100' } }).connectOrigins, { strava: null, oura: null, google: 'http://localhost:38100' })
+  const two = { ...good(), origins: ['http://localhost:38100', TAILNET, OTHER] }
+  assert.deepEqual(validateConfig({ ...two, connectOrigin: { google: OTHER } }).connectOrigins, { strava: null, oura: null, google: OTHER })
+  // A loopback or plain-http one would send every friend's Connect to their own machine.
+  for (const bad of ['http://localhost:38100', 'https://localhost:38100', 'http://127.0.0.1:38100', 'http://[::1]:38100', 'http://trail.example-tailnet.ts.net', 'https://app.localhost']) {
+    const origins = ['http://localhost:38100', TAILNET, bad]
+    assert.throws(() => validateConfig({ ...good(), origins, connectOrigin: bad }), new RegExp(`"connectOrigin" must be an https origin everyone can reach .*not "${bad.replace(/[.[\]]/g, '\\$&')}"`), bad)
+    assert.throws(() => validateConfig({ ...good(), origins, connectOrigin: { strava: bad } }), /"connectOrigin\.strava" must be an https origin/, `${bad} for strava`)
+  }
   assert.throws(() => validateConfig({ ...good(), connectOrigin: 'https://elsewhere.example' }), /"connectOrigin" must be one of "origins" \(http:\/\/localhost:38100, https:\/\/trail\.example-tailnet\.ts\.net\), not "https:\/\/elsewhere\.example"/)
   assert.throws(() => validateConfig({ ...good(), connectOrigin: { calendar: TAILNET, oura: 'nope' } }), (e) =>
     /"connectOrigin" names "calendar", which is not one of strava, oura, google/.test(e.message) && /"connectOrigin\.oura" must be one of "origins"/.test(e.message))
@@ -134,8 +143,8 @@ test('connectOriginFor: configured, else a loopback origin for a provider that t
   assert.equal(connectOriginFor(c, 'google', TAILNET), TAILNET)
   assert.equal(connectOriginFor(c, 'strava', local, { loopbackOk: true }), local, 'Strava takes localhost unregistered')
   assert.equal(connectOriginFor(c, 'strava', TAILNET, { loopbackOk: true }), TAILNET)
-  const set = validateConfig({ ...good(), connectOrigin: { google: local, strava: TAILNET } })
-  assert.equal(connectOriginFor(set, 'google', TAILNET), local, 'as configured')
+  const set = validateConfig({ ...good(), origins: [local, TAILNET, OTHER], connectOrigin: { google: OTHER, strava: TAILNET } })
+  assert.equal(connectOriginFor(set, 'google', TAILNET), OTHER, 'as configured')
   assert.equal(connectOriginFor(set, 'strava', local, { loopbackOk: true }), TAILNET, 'configured beats the loopback default')
   const onlyLocal = validateConfig({ ...good(), origins: [local, 'http://127.0.0.1:38100'] })
   assert.equal(connectOriginFor(onlyLocal, 'oura', 'http://127.0.0.1:38100'), 'http://127.0.0.1:38100', 'no https origin: the one in use, as before')

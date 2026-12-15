@@ -60,6 +60,10 @@ export const normEmail = (s) => String(s).trim().toLowerCase()
 const isCount = (n) => Number.isInteger(n) && n >= 0
 const isPort = (n) => Number.isInteger(n) && n > 0 && n < 65536
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+/** A host name that only ever reaches the machine the browser runs on. */
+const isLoopbackHost = (h) => LOOPBACK_HOSTS.has(h) || /^127\./.test(h) || h.endsWith('.localhost')
+
 /**
  * Validate and normalize a parsed gate.json. Throws one Error listing every
  * problem found (not just the first), so a hand edit takes one round trip.
@@ -103,13 +107,20 @@ export function validateConfig(raw) {
   }
 
   // Where a provider sends the browser back after Connect (connectOriginFor
-  // below): one of `origins`, for every provider, or per provider.
+  // below): one of `origins`, for every provider, or per provider. Never a
+  // loopback or plain-http one: a provider sends EVERY Connect there, so a
+  // friend's would land on their own machine's localhost and never finish
+  // (and whatever listens there gets the code). Left out, the defaults below
+  // already keep the owner's localhost Connects where they are.
   const connectOrigins = Object.fromEntries(CONNECT_SERVICES.map((s) => [s, null]))
   const asOrigin = (v, label) => {
     let u
     try { u = new URL(String(v)) } catch { u = null }
-    if (u && origins.includes(u.origin)) return u.origin
-    problems.push(`${label} must be one of "origins" (${origins.join(', ')}), not "${v}"`)
+    if (!u || !origins.includes(u.origin)) {
+      problems.push(`${label} must be one of "origins" (${origins.join(', ')}), not "${v}"`)
+    } else if (u.protocol !== 'https:' || isLoopbackHost(u.hostname)) {
+      problems.push(`${label} must be an https origin everyone can reach (your tailnet URL), not "${v}": every Connect is sent back there, so a loopback or plain-http one breaks Connect for anyone not at this Mac — leave it out to keep localhost Connects on localhost`)
+    } else return u.origin
     return null
   }
   if (typeof raw.connectOrigin === 'string') {
@@ -159,7 +170,6 @@ export function validateConfig(raw) {
   return { googleClientId, owner, origins, connectOrigins, defaultDailyAgentRuns, users, port, ownerPort }
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 /**
  * The origin whose /__gate/connect/<svc>/callback a provider is sent back

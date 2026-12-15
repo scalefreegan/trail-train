@@ -83,7 +83,7 @@ ${script}</body>
 }
 
 /**
- * The sign-in page. The nonce was just set as the tt_nonce cookie; the same
+ * The sign-in page. The nonce was just set as its tt_nonce_* cookie; the same
  * value goes to Google through `initialize`, comes back inside the ID token,
  * and the POST is only accepted if the two match.
  */

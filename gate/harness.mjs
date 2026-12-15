@@ -14,6 +14,7 @@ import { createGate } from './app.mjs'
 import { watchConfig } from './config.mjs'
 import { createConnector } from './connect.mjs'
 import { makeVerifier } from './google.mjs'
+import { nonceCookieName } from './http-util.mjs'
 import { createThrottle } from './http-util.mjs'
 import { openStore } from './store.mjs'
 import { CHECKOUT, TAILNET, googleStandIn, writeGateJson } from './testkit.mjs'
@@ -193,11 +194,11 @@ export async function startGate(t, { config = {}, ready = true, throttle, loginP
    *  already holds when it POSTs (an older session, say). */
   async function signIn(claims = {}, { headers = {}, cookie, next } = {}) {
     const page = await call({ path: '/__gate/login', headers })
-    const nonce = cookieValue(page.headers['set-cookie'], 'tt_nonce')
+    const nonce = pageNonce(page.headers['set-cookie'])
     const credential = await google.token({ nonce, ...claims })
     const res = await call({
       method: 'POST', path: '/__gate/google',
-      headers: { 'content-type': 'application/json', ...headers, cookie: [`tt_nonce=${nonce}`, cookie].filter(Boolean).join('; ') },
+      headers: { 'content-type': 'application/json', ...headers, cookie: [nonceCookieHeader(nonce), cookie].filter(Boolean).join('; ') },
       body: { credential, next },
     })
     return { res, session: cookieValue(res.headers['set-cookie'], 'tt_session'), nonce }
@@ -229,6 +230,43 @@ export function cookieValue(setCookie, name) {
     if (m) return m[1]
   }
   return undefined
+}
+
+/** The nonce a sign-in page response set (its tt_nonce_* cookie's value). */
+export function pageNonce(setCookie) {
+  for (const c of [].concat(setCookie ?? [])) {
+    const m = c.match(/^tt_nonce_[^=]+=([^;]+)/)
+    if (m) return m[1]
+  }
+  return undefined
+}
+
+/** The Cookie header entry a browser sends back for a page's nonce. */
+export const nonceCookieHeader = (nonce) => `${nonceCookieName(nonce)}=${nonce}`
+
+/**
+ * A browser's cookie jar, as much of one as these tests need: Set-Cookie
+ * headers in (in the order the browser processes them; Max-Age=0 removes),
+ * a Cookie header out. Paths are ignored: every test request it serves is
+ * under /__gate.
+ */
+export function cookieJar() {
+  const held = new Map()
+  return {
+    take(setCookie) {
+      for (const c of [].concat(setCookie ?? [])) {
+        const [pair, ...attrs] = c.split(';')
+        const i = pair.indexOf('=')
+        const name = pair.slice(0, i).trim()
+        if (attrs.some((a) => /^\s*max-age=0\s*$/i.test(a))) held.delete(name)
+        else held.set(name, pair.slice(i + 1).trim())
+      }
+    },
+    header: () => [...held].map(([k, v]) => `${k}=${v}`).join('; '),
+    names: () => [...held.keys()],
+    get: (name) => held.get(name),
+    set: (name, value) => { held.set(name, value) },
+  }
 }
 
 /** The attributes of one cookie in a Set-Cookie header list, lower-cased. */
