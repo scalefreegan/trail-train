@@ -612,6 +612,27 @@ test("runIntake writes race.unresolved onto the file — the field its own consu
   assert.deepEqual(onDisk.unresolved, unresolved);
 });
 
+test("runIntake: an uploaded GPX becomes the race's course.gpx, where stage 2 looks for it", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-gpx-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const gpx = `<?xml version="1.0"?><gpx version="1.1" creator="t"><trk><trkseg>
+<trkpt lat="35.1" lon="-106.6"><ele>1600</ele></trkpt><trkpt lat="35.11" lon="-106.61"><ele>1650</ele></trkpt>
+</trkseg></trk></gpx>`;
+  const upload = path.join(tmp, "picked", "my-course.gpx");
+  await fs.mkdir(path.dirname(upload), { recursive: true });
+  await fs.writeFile(upload, gpx);
+  const draft = await loadDraft();
+
+  const { race, dir } = await runIntake({
+    root: tmp, siteUrl: DEAD_SITE, year: 2027, runAgent: cannedAgent(draft),
+    uploads: [{ name: "my-course.gpx", path: upload }],
+  });
+
+  assert.equal(await fs.readFile(path.join(dir, "course.gpx"), "utf8"), gpx);
+  assert.equal(await fs.readFile(upload, "utf8"), gpx, "the upload itself is left where it was");
+  assert.equal(dir, path.join(tmp, "races", race.slug));
+});
+
 test("runIntake: a late slug collision (post-agent) is parked through the abort net, not deleted", async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-"));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
@@ -680,6 +701,48 @@ test("runIntake: a write failure after validation still parks the raw output ins
     runIntake({ root: tmp, siteUrl: DEAD_SITE, year: 2027, runAgent: cannedAgent(draft) }),
     (e) => /raw agent output saved to/.test(e.message),
   );
+});
+
+test("runIntake on a friend's backend: every source refused and nothing uploaded — stops before the agent, so no paid run is used", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-run-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  // A friend's backend (web/backend-env.ts isFriendBackend): its agent has no
+  // WebFetch, and loopback is refused before connecting (safe-fetch.mjs).
+  const saved = process.env.TRAIL_SECRETS_HOME;
+  process.env.TRAIL_SECRETS_HOME = path.join(tmp, "secrets");
+  t.after(() => { if (saved === undefined) delete process.env.TRAIL_SECRETS_HOME; else process.env.TRAIL_SECRETS_HOME = saved; });
+
+  let agentRuns = 0;
+  const steps = [];
+  const draft = await loadDraft();
+  await assert.rejects(
+    runIntake({
+      root: tmp,
+      siteUrl: DEAD_SITE,
+      extraUrls: ["http://169.254.169.254/latest/"],
+      year: 2027,
+      runAgent: async (...a) => { agentRuns++; return cannedAgent(draft)(...a); },
+      onProgress: (e) => steps.push(`${e.step}:${e.status}`),
+    }),
+    (e) => {
+      assert.match(e.message, /None of the race's pages could be fetched \(.*not a public address.*\)/);
+      assert.match(e.message, /no run was used/);
+      return true;
+    },
+  );
+  assert.equal(agentRuns, 0, "the agent never ran");
+  assert.ok(!steps.includes("agent:start"), steps.join(" "));
+
+  // One upload is something to read: the run goes ahead.
+  const upDir = path.join(tmp, ".trail", "uploads");
+  await fs.mkdir(upDir, { recursive: true });
+  await fs.writeFile(path.join(upDir, "manual.gpx"), '<?xml version="1.0"?><gpx version="1.1"></gpx>');
+  await runIntake({
+    root: tmp, siteUrl: DEAD_SITE, year: 2027,
+    uploads: [{ name: "manual.gpx", path: path.join(upDir, "manual.gpx") }],
+    runAgent: async (...a) => { agentRuns++; return cannedAgent(draft)(...a); },
+  });
+  assert.equal(agentRuns, 1);
 });
 
 /* ================= the quick form: a tune-up race (PRD-v2 §3) ================= */
@@ -958,4 +1021,25 @@ test("POST /api/races is registered before the race list it shares a prefix with
   assert.ok(body, "could not find raceCreateApi");
   assert.ok(/crossSiteBlocked\(req, res\)/.test(body[1]), "the quick-create endpoint must refuse cross-site callers");
   assert.ok(/insideSafeRoot\(gpxPath\)/.test(body[1]), "the uploaded GPX path must be re-checked");
+});
+
+test("a friend's intake that hits an existing race says so without a file path", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intake-friend-"));
+  const before = process.env.TRAIL_SECRETS_HOME;
+  t.after(async () => {
+    if (before === undefined) delete process.env.TRAIL_SECRETS_HOME;
+    else process.env.TRAIL_SECRETS_HOME = before;
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(tmp, "races", "cinder-cone-50k-2027"), { recursive: true });
+  await fs.writeFile(path.join(tmp, "races", "cinder-cone-50k-2027", "race.json"), "{}");
+  const run = () => runIntake({ root: tmp, siteUrl: DEAD_SITE, year: 2027, slugHint: "cinder-cone-50k-2027", runAgent: cannedAgent({}) })
+    .then(() => null, (e) => e.message);
+
+  delete process.env.TRAIL_SECRETS_HOME;
+  assert.match(await run(), /^races\/cinder-cone-50k-2027\/race\.json already exists/, "the owner is told the file");
+  process.env.TRAIL_SECRETS_HOME = path.join(tmp, "secrets"); // what makes a backend a friend's
+  const said = await run();
+  assert.match(said, /a race called "cinder-cone-50k-2027" already exists/);
+  assert.doesNotMatch(said, /races\/|race\.json|refresh: true/);
 });

@@ -1,4 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useGated, useTerminalHints } from "./account/useGate";
+import { checkSession } from "./account/signedOut";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useRefresh, REFRESH_STEPS,
@@ -8,7 +10,7 @@ import {
   useOura, type OuraDay,
   useGoogleCal, usePersistentState, useAgentReadout,
   useBlockConfig,
-  computeCoachFacts, type CoachFacts, type Flag,
+  computeCoachFacts, type CoachFacts, type Flag, type WeekTarget,
   type Activity, type AgentReadout, type PlanBlock, type GCalEvent,
   daysUntil, isPast, relativeAgo, fmtDuration, isStale,
   useMeasuredWidth,
@@ -1324,14 +1326,20 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
   /** the settings page is on screen: no view tab is selected, the chip is */
   onSettings: boolean;
 }) {
-  const { syncing, lastSync, refresh, currentStep, lastLog, status } = useRefresh();
-  const { fetchedAt, currentWeek } = useStrava();
-  const { race, viewing, totalWeeks } = useBlockConfig();
+  const { syncing, lastSync, refresh, currentStep, lastLog, status, allowanceNote, refusedNote } = useRefresh();
+  const { fetchedAt, currentWeek, loading: stravaLoading } = useStrava();
+  const { race, viewing, totalWeeks, mode } = useBlockConfig();
   // the raw payload, for the one question RaceView cannot answer: is the
   // folder on screen a tune-up, and does it carry a nutrition.json?
   const { activeRace } = useActiveRace();
   const views = appViews(race, fuelViewHidden(activeRace));
+  // the snapshot's own time, else this page's last resync; neither (a new
+  // person before their first sync) is said as such, never made up
   const stamp = fetchedAt ? fetchedAt.getTime() : lastSync;
+  const syncLabel = stamp != null ? `synced ${relativeAgo(stamp)}` : stravaLoading ? "" : "not synced yet";
+  // A race's block has its own calendar; the rolling window's "week 12 / 12"
+  // only means something once there are runs in it.
+  const showBlockWeek = mode === "race" || fetchedAt != null;
   // null in generic mode — every countdown below is gated on it, not faked —
   // and null while browsing, where "race in -371 days" is both useless and a
   // claim that this race is the one being trained for.
@@ -1466,7 +1474,7 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
 
         {/* mid stats */}
         <div className="commandbar-mid">
-          <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />
+          {showBlockWeek && <BarStat label="block week" value={`${String(currentWeek).padStart(2, "0")} / ${totalWeeks}`} />}
           {race && dleft != null && (
             racePast ? (
               <BarStat label="race day" value="has passed" />
@@ -1491,15 +1499,23 @@ function CommandBar({ view, setView, railOpen, toggleRail, onSettings }: {
           >
             {syncing
               ? (currentStep ? `${currentStep}… ${lastLog || ""}` : "starting…")
-              : `synced ${relativeAgo(stamp)}`}
+              : syncLabel}
           </span>
+          {!syncing && refusedNote && (
+            <span
+              className="eyebrow" role="status" title={refusedNote}
+              style={{ color: "var(--ember)", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              · resync refused: {refusedNote}
+            </span>
+          )}
           {!syncing && failedSteps.length > 0 && (
             <span
               className="eyebrow"
-              title={`sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
+              title={allowanceNote ?? `sync steps that failed: ${failedSteps.join(", ")} — this data may be stale`}
               style={{ color: "var(--ember)", whiteSpace: "nowrap" }}
             >
-              · {failedSteps.join(", ")} failed
+              · {failedSteps.join(", ")} failed{allowanceNote && " · AI allowance used up"}
             </span>
           )}
           {syncing && (
@@ -2642,6 +2658,8 @@ const CLASSIFICATION_META: Record<GCalEvent["classification"], { color: string; 
 };
 
 function RoadAhead() {
+  const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
   const u = useUnits();
   const { currentWeek } = useStrava();
   const { data: cal, connected: calOk, missing: calMissing } = useGoogleCal();
@@ -2739,11 +2757,15 @@ function RoadAhead() {
             {calOk
               ? `${cal!.summary.upcoming_events} events · ${cal!.summary.races_upcoming} race${cal!.summary.races_upcoming === 1 ? "" : "s"} · ${cal!.summary.travel_days_upcoming.length} travel days · ${cal!.summary.childcare_days_upcoming?.length ?? 0} kid days`
               : calMissing ? "calendar not connected" : "loading calendar…"}
-            {calOk && isStale(cal!.fetched_at, 26) && (
+            {calOk && isStale(cal!.fetched_at, 26) && (gated ? (
+              <a href="#/settings/connections/google" style={{ color: "var(--ember)" }} title={hints ? "the calendar sync step has been failing — likely an expired Google token; run `node scripts/sync-google-cal.mjs --auth` to reconnect" : "the calendar sync has been failing — reconnect Google Calendar in Settings → Connections, then resync from the top bar"}>
+                {" "}· snapshot from {relativeAgo(new Date(cal!.fetched_at).getTime())} — reconnect google
+              </a>
+            ) : (
               <span style={{ color: "var(--ember)" }} title="the calendar sync step has been failing — likely an expired Google token; run `node scripts/sync-google-cal.mjs --auth` to reconnect">
                 {" "}· snapshot from {relativeAgo(new Date(cal!.fetched_at).getTime())} — reauth google
               </span>
-            )}
+            ))}
             {" — plan "}
             <span style={{ color: live ? "var(--pine)" : "var(--mist-mute)" }}>
               {live
@@ -2919,6 +2941,7 @@ const logRowShell = (i: number) => ({
 });
 
 function LogTable() {
+  const hints = useTerminalHints() === true;
   const [limit, setLimit] = useState(12);
   // "other" lists non-run activities (cross-train.json) — coach context only,
   // never part of vitals/trajectory/pacing, which stay runs-only
@@ -2967,7 +2990,11 @@ function LogTable() {
         )}
         {runsTab && error && (
           <div style={{ padding: "28px 0", textAlign: "center" }}>
-            <span className="eyebrow" style={{ color: "var(--ember)" }}>couldn't load strava.json — run `node scripts/sync-strava.mjs`</span>
+            <span className="eyebrow" style={{ color: "var(--ember)" }}>
+              {hints
+                ? "couldn't load strava.json — run `node scripts/sync-strava.mjs`"
+                : "couldn't load your runs — check Settings → Connections, then resync from the top bar"}
+            </span>
           </div>
         )}
         {!runsTab && !crossLoading && crossError && (
@@ -3084,13 +3111,18 @@ function LogTable() {
 /*  Agent rail — readout + flags + chat, always at your side           */
 /* ------------------------------------------------------------------ */
 
+const NO_TARGETS: WeekTarget[] = [];
+
 function useFacts(): CoachFacts {
-  const { activities, weekly, currentWeek } = useStrava();
+  const { activities, weekly, currentWeek, fetchedAt } = useStrava();
   const { days: ouraDays } = useOura();
   const { targets } = useBlockConfig();
+  // Before the first Strava sync there is nothing to hold the plan against:
+  // zero runs nobody has pulled are not "100% behind plan".
+  const held = fetchedAt ? targets : NO_TARGETS;
   return useMemo(
-    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, targets),
-    [activities, ouraDays, weekly, currentWeek, targets],
+    () => computeCoachFacts(activities, ouraDays, weekly, currentWeek, held),
+    [activities, ouraDays, weekly, currentWeek, held],
   );
 }
 
@@ -3130,12 +3162,15 @@ function loadStoredChat(): ChatMessage[] {
 
 function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
   const { data: agent, missing: agentMissing } = useAgentReadout();
+  const { allowanceNote } = useRefresh();
   const { system } = useUnits();
   const facts = useFacts();
   // What the athlete has on screen, for the race_state each chat turn carries
   // (PRD-v2 §6). Free here: useActiveRace shares one in-flight request per
   // refresh key, and the rail is already mounted beside the views that use it.
   const { mode: raceMode, viewing: onScreenSlug, activeRace } = useActiveRace();
+  // server text only for whoever runs the server; unknown counts as not
+  const hints = useTerminalHints() === true;
   const [readoutOpen, setReadoutOpen] = useState(true);
 
   /* chat state */
@@ -3199,6 +3234,24 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
           ...(raceState ? { race_state: raceState } : {}),
         }),
       });
+      // Refused before any stream opened (nothing synced yet, a bad request,
+      // a server fault): said in the thread, never a question left hanging.
+      // A sentence the server wrote for the athlete ({error}) as it is; other
+      // text only off the gate, where whoever reads it runs the server.
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        let said: string | null = null;
+        try {
+          const body = JSON.parse(text) as { error?: unknown };
+          if (typeof body?.error === "string") said = body.error;
+        } catch { /* plain text */ }
+        const fallback = `the coach could not answer (HTTP ${res.status}) — try again in a moment`;
+        setMessages((prev) => [...prev, {
+          id: `e-${Date.now()}`, role: "assistant", meta: { error: true },
+          content: said ?? (!hints || !text.trim() ? fallback : `${fallback}: ${text.trim().slice(0, 300)}`),
+        }]);
+        return;
+      }
       if (!res.body) throw new Error("no body");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -3243,6 +3296,8 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       }
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
+        // a stream the gate cut (the session ended under it) is a sign-in
+        checkSession();
         setMessages((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", content: `network error: ${(e as Error).message}`, meta: { error: true } }]);
       }
     } finally {
@@ -3250,7 +3305,7 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
       setStatusLine("");
       abortRef.current = null;
     }
-  }, [messages, pending, system, raceMode, onScreenSlug, activeRace]);
+  }, [messages, pending, system, raceMode, onScreenSlug, activeRace, hints]);
 
   const cancel = () => {
     abortRef.current?.abort();
@@ -3302,6 +3357,11 @@ function AgentRail({ onCollapse }: { onCollapse?: () => void }) {
         {/* scrollable body: flags + readout + chat thread */}
         <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
           <ViewingNotice />
+          {allowanceNote && (
+            <p role="status" style={{ margin: 0, padding: "10px 18px", fontSize: 12, lineHeight: 1.55, color: "var(--ember)", borderBottom: "1px solid var(--edge)" }}>
+              No new readout: {allowanceNote}
+            </p>
+          )}
           <FlagsRow flags={facts.flags} />
           <ReadoutBlock agent={agent} missing={agentMissing} open={readoutOpen} setOpen={setReadoutOpen} facts={facts} />
 
@@ -3427,13 +3487,16 @@ function ReadoutBlock({ agent, missing, open, setOpen, facts }: {
   open: boolean; setOpen: (b: boolean) => void;
   facts: CoachFacts;
 }) {
+  const hints = useTerminalHints() === true;
   if (!agent) {
     return (
       <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--edge)" }}>
         <span className="eyebrow" style={{ fontSize: 8.5 }}>readout · awaiting</span>
         <p style={{ fontSize: 12, color: "var(--mist-mute)", marginTop: 6, lineHeight: 1.5 }}>
           {missing
-            ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
+            ? hints
+              ? <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> (runs <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>claude -p</code> on your subscription) or <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>npm run coach</code>.</>
+              : <>No agent readout for this snapshot yet — hit <span style={{ color: "var(--lamp)" }}>resync</span> in the top bar.</>
             : "loading…"}
         </p>
       </div>

@@ -7,15 +7,25 @@
 //   node scripts/restore.mjs --from 2026-05-27-1430
 //   node scripts/restore.mjs --list                # show backups, exit
 //   node scripts/restore.mjs --oauth               # also restore OAuth tokens
+//   node scripts/restore.mjs --gate                # also restore the accounts gate's home
+//   node scripts/restore.mjs --gate --oauth        # …and invited people's tokens
 //
 // By default OAuth tokens are NOT restored — they're sensitive and you
 // usually don't want to overwrite what's currently active. Pass --oauth
 // to opt in.
+//
+// Nor is the accounts gate's home (~/.trail-train, TRAIL_GATE_HOME) without
+// --gate: restoring your own snapshot must not roll every invited person's
+// data back with it, and gate.json comes back as it was — anyone removed
+// since is invited again. Quit Trail Train (stop the gate) first: it keeps
+// users.json in memory and would write over the restored one. Their tokens
+// come back only with --oauth as well, like yours.
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
+import { backupHasGate, gateHome, gateMapping } from "./gate-backup.mjs";
 import { arg, projectRoot } from "./lib.mjs";
 
 const ROOT = projectRoot();
@@ -23,17 +33,21 @@ const DEST_ROOT = arg("dest", path.join(os.homedir(), "Documents", "trail-train-
 const FROM = arg("from", null);
 const LIST = !!arg("list", false);
 const INCLUDE_OAUTH = !!arg("oauth", false);
+const INCLUDE_GATE = !!arg("gate", false);
 
 async function listBackups() {
   const entries = await fs.readdir(DEST_ROOT, { withFileTypes: true }).catch(() => []);
   return entries.filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
 }
 
-async function copyIfExists(from, to) {
+// `secret`: a token file or another person's data — any folder it creates
+// is 0700 and a new file 0600, as backup.mjs wrote them, rather than the
+// umask's world-readable defaults.
+async function copyIfExists(from, to, { secret = false } = {}) {
   try {
     const buf = await fs.readFile(from);
-    await fs.mkdir(path.dirname(to), { recursive: true });
-    await fs.writeFile(to, buf);
+    await fs.mkdir(path.dirname(to), { recursive: true, ...(secret ? { mode: 0o700 } : {}) });
+    await fs.writeFile(to, buf, secret ? { mode: 0o600 } : {});
     return buf.length;
   } catch (e) {
     if (e.code === "ENOENT") return null;
@@ -98,19 +112,27 @@ async function main() {
     ...(await raceMapping(src)),
   ];
   if (INCLUDE_OAUTH) {
+    // os.homedir(), not lib.mjs secretsHome(), on purpose: an owner-only tool that restores the owner's own machine-level tokens.
     mapping.push(
-      { from: "oauth/strava-mcp.config.json", to: path.join(os.homedir(), ".config/strava-mcp/config.json") },
-      { from: "oauth/oura.config.json",       to: path.join(os.homedir(), ".config/oura/config.json") },
-      { from: "oauth/google.tokens.json",     to: path.join(os.homedir(), ".config/google/tokens.json") },
-      { from: "oauth/google.config.json",     to: path.join(os.homedir(), ".config/google/config.json") },
+      { from: "oauth/strava-mcp.config.json", to: path.join(os.homedir(), ".config/strava-mcp/config.json"), secret: true },
+      { from: "oauth/oura.config.json",       to: path.join(os.homedir(), ".config/oura/config.json"),       secret: true },
+      { from: "oauth/google.tokens.json",     to: path.join(os.homedir(), ".config/google/tokens.json"),     secret: true },
+      { from: "oauth/google.config.json",     to: path.join(os.homedir(), ".config/google/config.json"),     secret: true },
     );
   }
+  const hasGate = await backupHasGate(src);
+  const gateJson = INCLUDE_GATE ? path.join(gateHome(), "gate.json") : null;
+  if (INCLUDE_GATE) {
+    console.log(`  (accounts gate data goes to ${gateHome()} — quit Trail Train first, or the running gate writes over users.json)`);
+    mapping.push(...(await gateMapping(src, gateHome(), { secrets: INCLUDE_OAUTH })));
+  }
 
-  let restored = 0;
+  let restored = 0, gateJsonBack = false;
   for (const m of mapping) {
-    const size = await copyIfExists(path.join(src, m.from), m.to);
+    const size = await copyIfExists(path.join(src, m.from), m.to, { secret: !!m.secret });
     if (size != null) {
       restored += 1;
+      if (m.to === gateJson) gateJsonBack = true;
       console.log(`  ✓ ${m.from.padEnd(36)} → ${path.relative(ROOT, m.to) || m.to}`);
     } else {
       console.log(`  · ${m.from.padEnd(36)} not in this backup, skipped`);
@@ -119,6 +141,12 @@ async function main() {
   console.log(`\n✓ restored ${restored} files from ${which}`);
   if (!INCLUDE_OAUTH) {
     console.log(`  OAuth tokens not restored (pass --oauth to include them).`);
+  }
+  if (hasGate && !INCLUDE_GATE) {
+    console.log(`  Accounts gate data not restored (pass --gate to include it, --gate --oauth for invited people's tokens).`);
+  }
+  if (gateJsonBack) {
+    console.log(`  gate.json is back as it was at ${which}: check its "users" — anyone removed since is invited again.`);
   }
 }
 

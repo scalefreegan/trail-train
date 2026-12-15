@@ -39,9 +39,8 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-import { arg, note, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, note, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { APPLYING_MARKER, SHADOW, applyingPath, diffPath, loadRaceFolder, loadRaceFolderAt, raceDir, shadowDir } from "./race-config.mjs";
 import { runIntake } from "./race-intake.mjs";
 import { buildRace } from "./race-build.mjs";
@@ -428,8 +427,7 @@ async function main() {
   note(`review races/${slug}/${SHADOW}/diff.json, then --accept or --reject`);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(e.message);
     process.exit(1);

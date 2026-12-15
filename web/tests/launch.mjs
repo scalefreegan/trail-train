@@ -311,10 +311,12 @@ export async function buildCrewShell() {
  *  @param {{root: string, fakeAgentFile?: string, crewShell?: string}} opts
  *  @returns {Promise<{baseURL: string, port: number, stop: () => Promise<void>, log: () => string}>}
  */
-async function attemptStart(port, { root, fakeAgentFile, crewShell }) {
+async function attemptStart(port, { root, fakeAgentFile, crewShell, extraEnv }) {
   const baseURL = `http://127.0.0.1:${port}`
   const env = {
     ...process.env,
+    // before the sandboxing variables below, so it can never undo them
+    ...extraEnv,
     TRAIL_PROJECT_ROOT: root,
     // Hardcoded, not threaded through as an option: there is no caller of
     // startServer/attemptStart that has ANY legitimate reason to run a real
@@ -382,12 +384,14 @@ async function attemptStart(port, { root, fakeAgentFile, crewShell }) {
  * strictPort'd, and a test run must not be able to take it or be confused by
  * it. The suite's own port is picked per run.
  *
- * @param {{root: string, fakeAgentFile?: string, crewShell?: string, port?: number}} opts
+ * `extraEnv` is more backend environment (the gated specs set TRAIL_GATED).
+ *
+ * @param {{root: string, fakeAgentFile?: string, crewShell?: string, port?: number, extraEnv?: Record<string, string>}} opts
  * @returns {Promise<{baseURL: string, port: number, stop: () => Promise<void>, log: () => string}>}
  */
-export async function startServer({ root, fakeAgentFile, crewShell, port: given }) {
+export async function startServer({ root, fakeAgentFile, crewShell, port: given, extraEnv }) {
   const port = given ?? (await freePort())
-  const opts = { root, fakeAgentFile, crewShell }
+  const opts = { root, fakeAgentFile, crewShell, extraEnv }
   try {
     return await attemptStart(port, opts)
   } catch (e) {

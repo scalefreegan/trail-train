@@ -1,8 +1,15 @@
 // Shared helpers for the trail-train scripts.
 
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ASK_OWNER, isFriendBackend } from "../web/backend-env.ts";
+
+// The one rule for "is this a friend's backend" lives in web/backend-env.ts,
+// which web/vite.config.ts imports too; re-exported so scripts need not know.
+export { isFriendBackend };
 
 /**
  * Read a `--name value` CLI argument. Returns `true` for bare flags
@@ -100,3 +107,86 @@ export function projectRoot() {
 }
 let warnedRelativeRoot = false;
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * The home directory the third-party token stores live under —
+ * `<it>/.config/strava-mcp/config.json`, `<it>/.config/oura/config.json` and
+ * `<it>/.config/google/{config,tokens}.json` (scripts/strava-auth.mjs,
+ * scripts/sync-oura.mjs, scripts/google-keys.mjs).
+ *
+ * Normally os.homedir(): the machine-level stores strava-mcp and the
+ * `npm run auth:*` commands have always used. `TRAIL_SECRETS_HOME` overrides
+ * it with an absolute path, which is how the accounts gate
+ * (docs/PRD-accounts.md) gives each person's backend their own tokens beside
+ * their own TRAIL_PROJECT_ROOT instead of the owner's.
+ *
+ * Read on every call, like projectRoot() (the dev server imports the scripts
+ * lazily and keeps them cached). Unset or blank is the owner's own home. But
+ * unlike projectRoot(), a value that is SET and unusable (relative) throws
+ * rather than falling back: a set TRAIL_SECRETS_HOME is what marks a
+ * friend's backend (isFriendBackend), and the fallback would be the owner's
+ * tokens — a friend's sync would quietly pull the owner's Strava, Oura and
+ * Calendar into the friend's root. The owner-only backup and restore scripts
+ * deliberately stay on os.homedir() — they copy the owner's own stores,
+ * whoever's backend is running.
+ * @returns {string} absolute path standing in for the home directory
+ * @throws {Error} when TRAIL_SECRETS_HOME is set but not an absolute path
+ */
+export function secretsHome() {
+  const raw = (process.env.TRAIL_SECRETS_HOME ?? "").trim();
+  if (!raw) return os.homedir();
+  if (!path.isAbsolute(raw)) {
+    throw new Error(`TRAIL_SECRETS_HOME="${raw}" is not an absolute path — refusing to fall back to the owner's token stores`);
+  }
+  return path.resolve(raw);
+}
+
+/**
+ * True when this module is the script node was started with — the guard
+ * around every script's `main()`.
+ *
+ * Compares REAL paths. Node realpaths the main module (import.meta.url is
+ * the checkout's scripts/x.mjs) but keeps process.argv[1] as typed, and a
+ * friend's root reaches the scripts through a `scripts -> <checkout>/scripts`
+ * symlink (gate/roots.mjs). A plain comparison is then false, main() never
+ * runs, and the process exits 0 having done nothing — which the resync
+ * reported as a finished step.
+ * @param {string} metaUrl the caller's import.meta.url
+ * @returns {boolean}
+ */
+export function isMainModule(metaUrl) {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  let started;
+  try { started = realpathSync(path.resolve(argv1)); } catch { return false; }
+  return started === realpathSync(fileURLToPath(metaUrl));
+}
+
+/**
+ * Where a run's scratch files go — the facts digest the coach and chat hand
+ * their agent, the intake's staging folder.
+ *
+ * The owner's: os.tmpdir(), as always. A friend's: `<root>/.trail/tmp`,
+ * because a friend's `claude -p` run may read only under the friend's root
+ * (web/backend-env.ts agentSpawn), and because the machine-wide tmp dir is
+ * shared with the owner and every other person on the Mac.
+ * @param {string} [root]
+ * @returns {Promise<string>} an existing directory
+ */
+export async function scratchDir(root = projectRoot()) {
+  if (!isFriendBackend()) return os.tmpdir();
+  const dir = path.join(root, ".trail", "tmp");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/** The end of an error about an agent reply that was kept for inspection:
+ *  where it is, for whoever can open it. A friend cannot (it is a file on the
+ *  owner's Mac), so they are told who can. */
+export const keptReplyNote = (where) => (isFriendBackend()
+  ? `(the agent's reply was kept — if this keeps happening, ${ASK_OWNER})`
+  : `(raw agent output saved to ${where})`);
+
+/** How an error names a file of a race: by its path under the project, for
+ *  whoever can open it; for a friend, who cannot, as "this race". */
+export const raceFileRef = (slug, file = "race.json") => (isFriendBackend() ? "this race" : `races/${slug}/${file}`);

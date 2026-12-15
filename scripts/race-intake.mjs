@@ -20,7 +20,6 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
@@ -28,7 +27,9 @@ import { RACE_SCHEMA_VERSION, listRaces, raceDir, raceKind, validateRaceJson } f
 import { raceStart, isValidTimeZone } from "./clock.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { parseGpx } from "./aid-match.mjs";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isFriendBackend, isMainModule, keptReplyNote, projectRoot, raceFileRef, scratchDir, writeJsonAtomic } from "./lib.mjs";
+import { fetchPublic } from "./safe-fetch.mjs";
+import { ASK_OWNER } from "../web/backend-env.ts";
 
 const exec = promisify(execFile);
 
@@ -110,7 +111,9 @@ async function slugExists(root, slug) {
 /** Already-exists error text shared by the plain check and the atomic claim
     below — a caller sees the same message whichever path produced it. */
 function slugTakenMessage(slug) {
-  return `races/${slug}/race.json already exists — pass refresh: true to re-intake it (hand edits are NOT merged by this stage)`;
+  return isFriendBackend()
+    ? `a race called "${slug}" already exists — open it from the race menu and refresh it to re-read its sources`
+    : `races/${slug}/race.json already exists — pass refresh: true to re-intake it (hand edits are NOT merged by this stage)`;
 }
 
 /** The same collision, but for quickCreateRace (round 3, resilience finding
@@ -253,7 +256,9 @@ function cacheName(url, kind) {
 /** Fetch one resource with a timeout and a size cap. Never throws. */
 async function fetchResource(url) {
   try {
-    const res = await fetch(url, {
+    // fetchPublic: on a friend's backend, public addresses only — the URL is
+    // theirs, the machine is the owner's (scripts/safe-fetch.mjs).
+    const res = await fetchPublic(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       // Some race sites 403 a bare fetch; a normal UA is not a trick, it is
@@ -630,7 +635,7 @@ ${CONTRACT}`;
  * The per-run prompt: what to look at and where it already is on disk.
  * @returns {string}
  */
-function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir }) {
+function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir, web = true }) {
   // Split the cache by how the agent should actually open it. A cached page
   // is RAW site source — a Squarespace homepage is ~700 KB of boilerplate and
   // reading it costs several turns for nothing, whereas WebFetch returns the
@@ -640,7 +645,9 @@ function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSum
   const files = manifest.filter((m) => m.file && m.kind !== "url");
   const cached = [
     pages.length
-      ? `  WebFetch these (cached raw HTML is at the path in brackets if a fetch fails):\n${pages.map((m) => `    · ${m.role}: ${m.ref}  [${path.join(sourcesDir, m.file)}]`).join("\n")}`
+      ? web
+        ? `  WebFetch these (cached raw HTML is at the path in brackets if a fetch fails):\n${pages.map((m) => `    · ${m.role}: ${m.ref}  [${path.join(sourcesDir, m.file)}]`).join("\n")}`
+        : `  Read these cached pages (raw HTML — read a slice at a time with offset/limit):\n${pages.map((m) => `    · ${m.role}: ${m.ref}\n        ${path.join(sourcesDir, m.file)}`).join("\n")}`
       : "",
     files.length
       ? `  Files already on disk (Read these — do not re-download):\n${files.map((m) => `    · ${m.role}: ${m.ref}\n        ${path.join(sourcesDir, m.file)}`).join("\n")}`
@@ -654,15 +661,18 @@ function buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSum
 
 ${extraUrls.length ? `Additional URLs the owner supplied:\n${extraUrls.map((u) => `  · ${u}`).join("\n")}\n` : ""}
 SOURCES ALREADY FETCHED AND CACHED:
-${cached || "  (nothing cached — fetch the site yourself with WebFetch)"}
-${failed ? `\nSOURCES THAT FAILED TO FETCH (use WebFetch on them yourself if they matter):\n${failed}\n` : ""}
+${cached || (web ? "  (nothing cached — fetch the site yourself with WebFetch)" : "  (nothing cached — and this run cannot fetch anything: return nulls and name them in unresolved)")}
+${failed ? (web
+    ? `\nSOURCES THAT FAILED TO FETCH (use WebFetch on them yourself if they matter):\n${failed}\n`
+    : `\nSOURCES THAT FAILED TO FETCH (this run cannot fetch them — name what they would have settled in unresolved):\n${failed}\n`) : ""}
 PDF PAGE IMAGES — Read these to transcribe charts that are images rather than text:
 ${imgList}
 
 ${gpxSummary ? `GPX SANITY CHECK (parsed locally, for cross-checking your aid list — do NOT copy coordinates into your output):\n${gpxSummary}\n` : ""}
-You may also use WebFetch and WebSearch for anything the cache is missing — the race's own
+${web ? `You may also use WebFetch and WebSearch for anything the cache is missing — the race's own
 site first, then the results/tracking hosts. Do not take course facts from third-party
-aggregators when the organizer's own pages say something different.
+aggregators when the organizer's own pages say something different.` : `This run has NO web access — no WebFetch, no WebSearch. Work only from the files listed
+above; anything they do not settle is null and named in "unresolved".`}
 
 ${notes ? `WHAT THE OWNER SAID MATTERS TO THEM:\n${notes}\n` : ""}
 Work through the aid chart carefully — it is the part the human reviewer will check first.
@@ -1307,7 +1317,8 @@ export async function runIntake({
   // Stage everything in a temp dir: the folder name depends on the race NAME,
   // which only the agent can tell us. The cache moves into races/<slug>/sources/
   // once we know where it belongs.
-  const staging = await fs.mkdtemp(path.join(os.tmpdir(), "trail-train-intake-"));
+  // (Under the root on a friend's backend: their agent can read nothing else.)
+  const staging = await fs.mkdtemp(path.join(await scratchDir(root), "trail-train-intake-"));
   const sourcesDir = path.join(staging, "sources");
   await fs.mkdir(sourcesDir, { recursive: true });
   // Set when a failure left the only copy of the agent's output in staging.
@@ -1339,6 +1350,19 @@ export async function runIntake({
       });
       say("fetch", `uploaded ${name} (${(bytes / 1024).toFixed(0)} KB)`);
     }
+    // A friend's agent has no WebFetch (see step 4): it reads only what is on
+    // disk now. With nothing on disk — every source refused or failed, no
+    // upload — its run could produce nothing, so it is not started: the
+    // daily allowance and the owner's money are both left alone. (The
+    // owner's agent can still fetch the site itself, so the owner's intake
+    // goes on.)
+    if (isFriendBackend() && !manifest.some((m) => m.file)) {
+      const why = [...new Set(manifest.map((m) => m.error).filter(Boolean))];
+      throw new Error(
+        `None of the race's pages could be fetched${why.length ? ` (${why.slice(0, 3).join("; ")})` : ""}, and there is nothing else to read, so the intake stopped before the agent — no run was used. ` +
+        "Check the address, or add the race's runner manual or GPX file.",
+      );
+    }
     onProgress({ step: "fetch", status: "done", count: manifest.length });
 
     /* 2. PDFs → per-page PNGs */
@@ -1364,14 +1388,24 @@ export async function runIntake({
 
     /* 4. the agent */
     onProgress({ step: "agent", status: "start", label: "reading sources with the intake agent" });
-    const prompt = buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir });
+    // A friend's run has no WebFetch or WebSearch (web/backend-env.ts
+    // agentSpawn): it reads what step 1 fetched and cached, and the prompt
+    // says so instead of sending it after pages it cannot open.
+    const web = !isFriendBackend();
+    if (!web) {
+      const m = "no web search on this account — the intake agent reads only the pages fetched above; anything they do not say stays unresolved";
+      warnings.push(m);
+      say("agent", m, { stream: "err" });
+    }
+    const prompt = buildPrompt({ siteUrl, extraUrls, year, notes, manifest, images, gpxSummary, sourcesDir, web });
     const { text, wrapper, retried } = await runAgent({
       prompt,
       systemPrompt: SYSTEM_PROMPT,
-      allowedTools: ["WebFetch", "WebSearch", "Read"],
+      allowedTools: web ? ["WebFetch", "WebSearch", "Read"] : ["Read"],
       maxTurns,
       timeoutSec,
       cwd: root,
+      root,
       model,
       // A blown turn budget on a 100-mile aid chart means "emit what you have
       // and mark the rest unresolved", which is exactly the contract anyway.
@@ -1389,7 +1423,7 @@ export async function runIntake({
     const abort = async (slugForOutput, reason, message) => {
       const where = await saveRawOutput({ root, slug: slugForOutput, outDir, staging, sourcesDir, raw: text, reason });
       if (where.kept) keepStaging = true;
-      throw new Error(`${message}\n(raw agent output saved to ${where.path})`);
+      throw new Error(`${message}\n${keptReplyNote(where.path)}`);
     };
 
     let draft;
@@ -1435,9 +1469,18 @@ export async function runIntake({
     for (const e of excused) say("validate", `known gap (listed unresolved): ${e}`);
 
     const dir = outDir ?? raceDir(root, slug);
+    // A GPX the athlete uploaded is the course: stage 2 reads course.gpx (or
+    // fetches links.gpx), never sources/uploads/, so without this copy an
+    // upload — a friend's only route to a course, with no web tools — never
+    // reached the build. (A re-intake copies its own, race-refresh.mjs.)
+    const uploadedGpx = manifest.find((m) => m.role === "upload" && m.kind === "gpx" && m.file);
     try {
       await moveSources(staging, dir);
       await writeJsonAtomic(path.join(dir, "sources", "manifest.json"), manifest);
+      if (uploadedGpx) {
+        await fs.copyFile(path.join(dir, "sources", uploadedGpx.file), path.join(dir, "course.gpx"));
+        say("validate", `course.gpx from the upload ${uploadedGpx.ref}`);
+      }
       await writeJsonAtomic(path.join(dir, "race.json"), race);
     } catch (e) {
       // Validation already passed at this point — an ENOSPC/EACCES here is a
@@ -1447,7 +1490,7 @@ export async function runIntake({
       // — the same place moveSources was headed — so a failure partway
       // through moveSources can still collide; that risk already exists for
       // every abort() call site above and is no worse here.
-      await abort(slug, e.message, `writing races/${slug}/ failed: ${e.message}`);
+      await abort(slug, e.message, isFriendBackend() ? `the race could not be saved — if this keeps happening, ${ASK_OWNER}` : `writing races/${slug}/ failed: ${e.message}`);
     }
     onProgress({ step: "validate", status: "done", slug, unresolved: unresolved.length });
 
@@ -1523,8 +1566,7 @@ async function saveRawOutput({ root, slug, outDir = null, staging, sourcesDir, r
 
 /* -------------------------------- CLI ---------------------------------- */
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const ROOT = projectRoot();
   const collect = (flag) => process.argv.reduce((acc, a, i) => (a === `--${flag}` && process.argv[i + 1] ? [...acc, process.argv[i + 1]] : acc), []);
   const site = arg("site", null);

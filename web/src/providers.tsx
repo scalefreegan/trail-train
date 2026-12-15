@@ -12,6 +12,8 @@ import {
   PersistentStateContext, type PersistentState,
   useBlockConfig,
 } from "./data";
+import { ALLOWANCE_USED_UP } from "./account/gateContract";
+import { checkSession } from "./account/signedOut";
 import { cacheGet, cachePutBounded } from "./race/offlineCache";
 
 /* ------------------------------------------------------------------ */
@@ -30,10 +32,14 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const { system } = useUnits();
   const [key, setKey] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const [lastSync, setLastSync] = useState(() => Date.now() - 12 * 60 * 1000);
+  // null until a resync on this page finishes: the top bar's "synced …" is
+  // the Strava snapshot's own time, and with no snapshot it must not invent one
+  const [lastSync, setLastSync] = useState<number | null>(null);
   const [status, setStatus] = useState<Partial<Record<RefreshStep, StepStatus>>>({});
   const [currentStep, setCurrentStep] = useState<RefreshStep | null>(null);
   const [lastLog, setLastLog] = useState("");
+  const [allowanceNote, setAllowanceNote] = useState<string | null>(null);
+  const [refusedNote, setRefusedNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (syncing) return;
@@ -41,6 +47,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     setStatus({ strava: "pending", streams: "pending", oura: "pending", gcal: "pending", coach: "pending" });
     setCurrentStep(null);
     setLastLog("");
+    setAllowanceNote(null);
+    setRefusedNote(null);
 
     try {
       const res = await fetch("/api/refresh", {
@@ -49,6 +57,17 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
         // the coach step generates its readout in the dashboard's units
         body: JSON.stringify({ units: system }),
       });
+      // refused before anything ran (a friend's storage full, a sync already
+      // running): the server's own sentence, not a silent "pending" forever
+      if (!res.ok) {
+        const body: unknown = await res.json().catch(() => null);
+        const said = (body as { error?: unknown } | null)?.error;
+        const why = typeof said === "string" && said ? said : `the server answered ${res.status}`;
+        setRefusedNote(why);
+        setLastLog(`resync refused: ${why}`);
+        setStatus({});
+        return;
+      }
       if (!res.body) throw new Error("no body");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -77,6 +96,9 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (evt === "log") {
           setLastLog(payload.line ?? "");
+          // the coach script's own error line; it would otherwise be gone
+          // with the sync's progress text
+          if (payload.line?.includes(ALLOWANCE_USED_UP)) setAllowanceNote(ALLOWANCE_USED_UP);
         } else if (evt === "done") {
           if (payload.ok) setLastSync(Date.now());
           setCurrentStep(null);
@@ -96,6 +118,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (e) {
       setLastLog(`error: ${(e as Error).message}`);
+      // a stream the gate cut (the session ended under it) is a sign-in
+      checkSession();
     } finally {
       // bump key so subscribers refetch /strava.json etc
       setKey((k) => k + 1);
@@ -110,8 +134,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   const reload = useCallback(() => setKey((k) => k + 1), []);
 
   const value = useMemo<RefreshCtx>(() => ({
-    key, syncing, lastSync, status, currentStep, lastLog, refresh, reload,
-  }), [key, syncing, lastSync, status, currentStep, lastLog, refresh, reload]);
+    key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refusedNote, refresh, reload,
+  }), [key, syncing, lastSync, status, currentStep, lastLog, allowanceNote, refusedNote, refresh, reload]);
 
   return <RefreshContext.Provider value={value}>{children}</RefreshContext.Provider>;
 }
@@ -428,8 +452,15 @@ export function StateProvider({ children }: { children: React.ReactNode }) {
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     fetch(`/state.json?t=${Date.now()}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`))))
-      .then((d) => { setData(d); setMissing(false); })
+      .then((r) => {
+        // not written yet (a new person's root): missing, which is no failure
+        if (r.status === 404) return null;
+        return r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`));
+      })
+      .then((d) => {
+        if (d === null) { setMissing(true); return; }
+        setData(d); setMissing(false);
+      })
       .catch((e) => {
         console.warn(`[state] /state.json fetch failed: ${(e as Error).message}`);
         setMissing(true);

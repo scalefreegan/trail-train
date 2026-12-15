@@ -1,12 +1,16 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import { parseEnv } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { GOAL_PHASES, PHYSIOLOGY_FIELDS } from './src/contracts'
+import { agentSpawn, ASK_OWNER, friendWatchIgnored, isFriendBackend, parseCacheDir, parseGated, parsePort } from './backend-env.ts'
+import { FRIEND_UPLOADS_MAX_BYTES, friendUploadDir, ownerPathLabels, parseRootQuota, pathScrubber, removeUpload, rootQuotaRefusal, scrubResponse, sweepUploads, uploadsBytes } from './backend-env.ts'
 
 // Every request-time `import(path.join(projectRoot, 'scripts/*.mjs'))` below
 // goes through Node's ESM loader cache, which is per-process: the first
@@ -63,6 +67,349 @@ function resolveProjectRoot(): string {
   return path.resolve(__dirname, '..')
 }
 const PROJECT_ROOT = resolveProjectRoot()
+
+// TRAIL_PORT and TRAIL_GATED, set by the accounts gate (docs/PRD-accounts.md)
+// for each person's backend; unset, the port is 38100 and the app is ungated
+// exactly as before. Parsed in backend-env.ts, where they are unit-tested.
+const PORT = (() => {
+  const { port, warning } = parsePort(process.env.TRAIL_PORT)
+  if (warning) console.warn(warning)
+  return port
+})()
+const GATED = parseGated(process.env.TRAIL_GATED)
+// A friend's backend: behind the gate and NOT the owner's (backend-env.ts
+// isFriendBackend — TRAIL_SECRETS_HOME is set). Everything below that
+// narrows what a backend serves, spawns or reads keys off this one flag; the
+// owner's backend and the ungated app are untouched by it.
+const FRIEND = isFriendBackend(process.env)
+// TRAIL_VITE_CACHE_DIR: the gate gives each friend's backend its own Vite
+// dependency cache, so two dev servers never re-optimize one directory at
+// once. Unset, Vite's default (web/node_modules/.vite) as always.
+const VITE_CACHE_DIR = (() => {
+  const { dir, warning } = parseCacheDir(process.env.TRAIL_VITE_CACHE_DIR)
+  if (warning) console.warn(warning)
+  return dir
+})()
+
+/* What a friend's backend may serve as static files and modules.
+ *
+ * Every backend's Vite root is the checkout's web/ (gate/supervisor.mjs
+ * starts them there), and on a friend's backend publicDir moves to the
+ * friend's root. The checkout's own web/public — the OWNER's snapshots:
+ * strava.json, oura.json, coach.json, crew-base.json, … — is then an
+ * ordinary folder under the root, which Vite would serve at /public/… and
+ * through /@fs/. So a friend's backend gets an allowlist instead of Vite's
+ * default (the whole workspace): the two HTML entries, the app source, the
+ * dependencies and its own dep cache. The friend's own snapshots still serve
+ * at /strava.json etc. — the public dir is served outside these checks.
+ *
+ * The deny list keeps Vite's defaults and names the owner's data on top, so
+ * it holds even if the allowlist ever widens. friendStaticGuard() below is a
+ * third, independent layer in front of Vite. Owner and ungated: Vite's
+ * defaults, exactly as before. */
+const CHECKOUT = path.resolve(__dirname, '..')
+const realOrSelf = (p: string): string => {
+  try { return fs.realpathSync(p) } catch { return p }
+}
+/** Owner data in the checkout no friend may be served. */
+const OWNER_DATA = [
+  path.join(__dirname, 'public'),
+  path.join(CHECKOUT, 'config'),
+  path.join(CHECKOUT, 'races'),
+  path.join(CHECKOUT, '.trail'),
+]
+const FRIEND_FS = {
+  strict: true,
+  allow: [
+    path.join(__dirname, 'index.html'),
+    path.join(__dirname, 'crew.html'),
+    realOrSelf(path.join(__dirname, 'src')),
+    realOrSelf(path.join(__dirname, 'node_modules')),
+    ...(VITE_CACHE_DIR ? [VITE_CACHE_DIR] : []),
+  ],
+  deny: [
+    // Vite 8's defaults (setting deny replaces them)
+    '.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
+    ...OWNER_DATA.flatMap((d) => [d, `${d}/**`]),
+    path.join(CHECKOUT, '.env*'),
+  ],
+}
+
+/** True when `p` is `dir` or inside it, both taken as plain absolute paths. */
+const isInside = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + path.sep)
+
+/* Vite decides what it may serve from the path a request NAMES, then sends
+   whatever that path leads to: a symlink inside an allowed folder (a
+   friend's dep cache, their public dir) would hand over its target, the
+   owner's data included. On a friend's backend the guard below therefore
+   decides on the REAL path — every symlink followed — of the file a request
+   would get, against the same allow and deny lists. */
+
+/** `p` with every symlink resolved. A path that does not exist (yet) keeps
+    its missing tail on its deepest existing ancestor's real path, so a
+    folder Vite makes later (the dep cache) still compares equal to what
+    lands in it. A path that resolved in full is remembered. */
+const realPaths = new Map<string, string>()
+function realPathOf(p: string): string {
+  const known = realPaths.get(p)
+  if (known) return known
+  const tail: string[] = []
+  for (let cur = p; ;) {
+    try {
+      const real = path.join(fs.realpathSync(cur), ...tail)
+      if (!tail.length) realPaths.set(p, real)
+      return real
+    } catch { /* not there (yet): try its parent */ }
+    const parent = path.dirname(cur)
+    if (parent === cur) return p
+    tail.unshift(path.basename(cur))
+    cur = parent
+  }
+}
+/** The real path of the regular file `p` leads to, or null (nothing there,
+    a folder, a dangling or looping link). */
+function realFile(p: string): string | null {
+  try {
+    const real = fs.realpathSync(p)
+    return fs.statSync(real).isFile() ? real : null
+  } catch { return null }
+}
+/** Vite's default deny list (FRIEND_FS.deny's first line), for a real path. */
+const deniedName = (p: string): boolean =>
+  /^\.env/.test(path.basename(p)) || /\.(crt|pem|key|p12|pfx|cer|der)$/i.test(p) ||
+  ['.npmrc', '.yarnrc.yml'].includes(path.basename(p)) || p.split(path.sep).includes('.git')
+/** Where a friend's own static files are served from: `publicDir` below,
+    which spells the same path out (scripts/project-root.test.mjs pins it). */
+const PUBLIC_DIR = path.join(PROJECT_ROOT, 'web', 'public')
+
+/**
+ * May a friend be sent what `clean` (a decoded, normalized request path)
+ * leads to? Decided on real paths: the file it names — under `/@fs/`, or
+ * under the Vite root — must really be inside FRIEND_FS's allow list and
+ * outside the owner's data; a file in the friend's public dir must really be
+ * in it. A path that names no file (a route, a virtual module) is Vite's
+ * to answer.
+ */
+function friendMayServe(clean: string, fsPath: string): boolean {
+  const owner = OWNER_DATA.map(realPathOf)
+  const named = realFile(fsPath)
+  if (named && (deniedName(named) || owner.some((d) => isInside(named, d)) || !FRIEND_FS.allow.map(realPathOf).some((d) => isInside(named, d)))) return false
+  if (!clean.startsWith('/@fs/')) {
+    const pub = realFile(path.join(PUBLIC_DIR, clean))
+    if (pub && (deniedName(pub) || owner.some((d) => isInside(pub, d)) || !isInside(pub, realPathOf(PUBLIC_DIR)))) return false
+  }
+  return true
+}
+
+/* TRAIL_BACKEND_TOKEN — set by the gate, a fresh random value per backend
+   spawn (gate/supervisor.mjs). The gate sends it as x-trail-backend-token on
+   every request and WebSocket upgrade it proxies (and drops a client's copy),
+   so with it set this backend answers nobody but the gate: anything else on
+   the machine that finds the port, or a backend left over from an earlier
+   spawn, gets 403 — a 4xx, which the gate's health probe never counts as
+   ready.
+
+   The check sits on the HTTP server's own emit, not in a middleware: Vite
+   installs some middlewares (CORS preflights among them) before any
+   plugin's, and its HMR WebSocket listens on 'upgrade' directly. Wrapping
+   emit puts the check in front of every request and every upgrade,
+   whatever registered first. Compared in constant time (SHA-256 of both
+   sides, then timingSafeEqual). Unset or blank: nothing is installed. */
+const BACKEND_TOKEN = (process.env.TRAIL_BACKEND_TOKEN ?? '').trim()
+const BACKEND_TOKEN_HEADER = 'x-trail-backend-token'
+const sha256 = (s: string): Buffer => crypto.createHash('sha256').update(s).digest()
+function fromGate(req: IncomingMessage): boolean {
+  const got = req.headers[BACKEND_TOKEN_HEADER]
+  return typeof got === 'string' && crypto.timingSafeEqual(sha256(got), sha256(BACKEND_TOKEN))
+}
+function backendToken(): Plugin {
+  return {
+    name: 'trail-train-backend-token',
+    apply: 'serve',
+    configureServer(server) {
+      if (!BACKEND_TOKEN) return
+      const refuse = (res: ServerResponse) => {
+        res.statusCode = 403
+        res.setHeader('content-type', 'text/plain')
+        res.end('forbidden')
+      }
+      const httpServer = server.httpServer
+      if (!httpServer) {
+        // (middleware mode — not how any backend runs; the best place left)
+        server.middlewares.use((req, res, next) => { if (fromGate(req)) next(); else refuse(res) })
+        return
+      }
+      const emit = httpServer.emit as (this: unknown, event: string | symbol, ...args: unknown[]) => boolean
+      httpServer.emit = function (this: typeof httpServer, event: string | symbol, ...args: unknown[]): boolean {
+        if (event === 'request' && !fromGate(args[0] as IncomingMessage)) {
+          refuse(args[1] as ServerResponse)
+          return true
+        }
+        if (event === 'upgrade' && !fromGate(args[0] as IncomingMessage)) {
+          ;(args[1] as Duplex).end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+          return true
+        }
+        return emit.call(this, event, ...args)
+      } as typeof httpServer.emit
+    },
+  }
+}
+
+/* First middleware on a friend's backend, ahead of everything Vite adds: a
+   request whose path names the owner's data — however it is spelled — is a
+   404 before Vite resolves it, and so is a path with a `..` segment (no page
+   of the app asks for one; through the root's `web/src` symlink, `src/..` is
+   the checkout's web/, not the friend's). Also removes Vite's
+   /__open-in-editor route, and keeps the owner's absolute paths out of what
+   a friend is answered. Not registered at all for the owner. */
+function friendStaticGuard(): Plugin {
+  return {
+    name: 'trail-train-friend-static-guard',
+    apply: 'serve',
+    configureServer(server) {
+      if (!FRIEND) return
+      const owner = OWNER_DATA.flatMap((d) => [d, realOrSelf(d)])
+      /* The owner's absolute paths, replaced in everything that reports
+         something: the API, the generated data files and any error page
+         (Vite's 403 lists its whole allowlist). Not in modules, whose
+         /@fs/ imports are how the page loads. */
+      const scrub = pathScrubber(ownerPathLabels(PROJECT_ROOT, CHECKOUT))
+      server.middlewares.use((req, res, next) => {
+        scrubResponse(req, res, scrub)
+        const notFound = () => { res.statusCode = 404; res.end('not found') }
+        let p: string
+        try { p = decodeURIComponent((req.url ?? '/').split(/[?#]/)[0]) } catch { notFound(); return }
+        if (/(^|[/\\])\.\.([/\\]|$)/.test(p) || p.includes('\\') || p.includes('\0')) { notFound(); return }
+        const clean = path.posix.normalize(p)
+        // (the route itself is removed below; this keeps its plain spelling a 404)
+        if (clean === '/__open-in-editor' || clean.startsWith('/__open-in-editor/')) { notFound(); return }
+        const fsPath = clean.startsWith('/@fs/') ? clean.slice('/@fs'.length) : path.join(__dirname, clean)
+        if (owner.some((d) => isInside(fsPath, d)) || /^\.env/.test(path.basename(fsPath))) { notFound(); return }
+        // …and where it really leads, symlinks followed (friendMayServe).
+        if (!friendMayServe(clean, fsPath)) { notFound(); return }
+        next()
+      })
+      /* Vite's own /__open-in-editor opens whatever file its query names, in
+         an editor on the owner's Mac. Matching URLs cannot close it: connect
+         matches the mount case-insensitively, takes a `.` suffix and reads
+         absolute-form targets. So the route is removed — in the post hook,
+         which runs after Vite has added it. Not finding it means Vite
+         changed how it mounts it: refuse to start rather than serve it. */
+      return () => {
+        const stack = server.middlewares.stack
+        let removed = 0
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].route.toLowerCase() === '/__open-in-editor') { stack.splice(i, 1); removed++ }
+        }
+        if (!removed) throw new Error('[dev-api] friend backend: could not find /__open-in-editor to remove')
+      }
+    },
+  }
+}
+
+/* window.__TRAIL_GATED__ — set in the served page when this backend runs
+   behind the gate (TRAIL_GATED=1), so the app knows before its first fetch
+   that it must not print terminal instructions. Nothing at all otherwise,
+   and never in a build. */
+function gatedFlag(): Plugin {
+  return {
+    name: 'trail-train-gated-flag',
+    apply: 'serve',
+    transformIndexHtml() {
+      if (!GATED) return
+      return [{ tag: 'script', children: 'window.__TRAIL_GATED__=true', injectTo: 'head-prepend' }]
+    },
+  }
+}
+
+/* A snapshot the dashboard fetches (/strava.json, /oura.json, /coach.json,
+   /state.json, …) that has not been written yet is a 404. Without this, Vite's
+   SPA fallback answered it with index.html and a 200, and every loader
+   reached "not synced yet" through a JSON parse error instead of a status —
+   which is all a new person's backend ever answers before their first sync.
+   Only top-level *.json, and only what nothing else answered: registered
+   last, after the routes that serve /course.json, /crew-base.json and
+   /nutrition.json from the race folder. A file that is there is left to
+   Vite's static serving, as before. */
+function missingSnapshot404(): Plugin {
+  return {
+    name: 'trail-train-missing-snapshot-404',
+    apply: 'serve',
+    configureServer(server) {
+      const publicDir = server.config.publicDir
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') { next(); return }
+        const p = (req.url ?? '/').split(/[?#]/)[0]
+        if (!/^\/[^/\\]+\.json$/i.test(p)) { next(); return }
+        let name: string
+        try { name = decodeURIComponent(p.slice(1)) } catch { next(); return }
+        if (!publicDir || /[/\\\0]/.test(name) || fs.existsSync(path.join(publicDir, name))) { next(); return }
+        res.statusCode = 404
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ error: `${name} has not been written yet` }))
+      })
+    },
+  }
+}
+
+/* Where /api/race-intake/upload saves, and the only places a request may
+   name a file for the server to copy (raceCreateApi, raceRefreshApi,
+   raceIntakeApi). The owner's: os.tmpdir() as always, plus /tmp and the
+   repo. A friend's: <root>/.trail/uploads only — every backend runs as the
+   owner's macOS user with one shared tmp dir, which also holds the owner's
+   and other people's files. */
+function uploadDir(projectRoot: string): string {
+  if (!FRIEND) return os.tmpdir()
+  const dir = friendUploadDir(projectRoot)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return dir
+}
+/** A predicate: is `p` (realpath'd) a file this backend may read for an
+    upload? A missing file and a forbidden one both answer false, so the
+    caller's single error says nothing about what exists where. */
+function uploadReadable(projectRoot: string): (p: string) => boolean {
+  const roots = (FRIEND
+    ? [uploadDir(projectRoot)]
+    : [os.tmpdir(), '/tmp', '/private/tmp', projectRoot]
+  ).map(realOrSelf)
+  return (p: string): boolean => {
+    let real: string
+    try { real = fs.realpathSync(p) } catch { return false }
+    return roots.some((root) => real === root || real.startsWith(root + path.sep))
+  }
+}
+
+/* A friend's upload paths are relative to their root (the absolute one is
+   under the owner's home); the owner's are absolute, as always. */
+const resolveUpload = (projectRoot: string, p: string): string => (FRIEND ? path.resolve(projectRoot, p) : p)
+/** A friend's upload is deleted once the request that used it is over,
+    however it ended: the intake has its own copy by then. The owner's stay
+    in os.tmpdir(), which the OS cleans. */
+function discardUploads(projectRoot: string, paths: readonly string[]): void {
+  if (!FRIEND) return
+  for (const p of paths) removeUpload(uploadDir(projectRoot), p)
+}
+/** What a friend is told about a path that is not (or no longer) an upload. */
+const USED_UPLOAD = FRIEND ? ' — an upload is deleted once it has been used; add the file again' : ''
+
+/* A friend's root has a size limit (TRAIL_ROOT_QUOTA_MB, backend-env.ts
+   rootQuotaRefusal). Every route that adds files asks here first, and has
+   answered 507 when this says true. `incoming` is what the request is known
+   to be about to write. Rewrites of what is already there (settings, a race
+   edit, archiving, accepting a refresh) are not asked: they must keep
+   working when the root is full. */
+if (FRIEND) {
+  const { warning } = parseRootQuota(process.env.TRAIL_ROOT_QUOTA_MB)
+  if (warning) console.warn(warning)
+}
+function overQuota(res: ServerResponse, incoming = 0): boolean {
+  const error = rootQuotaRefusal(PROJECT_ROOT, incoming)
+  if (!error) return false
+  res.statusCode = 507
+  res.setHeader('Content-Type', 'application/json')
+  res.end(JSON.stringify({ error }))
+  return true
+}
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -308,6 +655,8 @@ function refreshApi(): Plugin {
           return
         }
         if (crossSiteBlocked(req, res)) return
+        // every sync step writes into the root
+        if (overQuota(res)) return
         // Optional JSON body: { units: "imperial" | "metric" } — forwarded to
         // the coach step so the readout speaks the dashboard's unit system.
         const bodyChunks: Buffer[] = []
@@ -374,26 +723,47 @@ function refreshApi(): Plugin {
               return
             }
 
-            const proc = spawn('node', [path.join(projectRoot, s.script), ...s.args], {
+            // The script's REAL path: in a friend's root, scripts/ is a symlink
+            // into the checkout, and a script started by its symlinked path
+            // used to skip its own main() (scripts/lib.mjs isMainModule).
+            let script: string
+            try { script = fs.realpathSync(path.join(projectRoot, s.script)) } catch (e) {
+              send('log', { id: s.id, line: `spawn error: ${(e as Error).message}`, stream: 'err' })
+              send('step', { id: s.id, status: 'error', code: null })
+              resolve({ ok: false, code: null, stderr: (e as Error).message })
+              return
+            }
+            const proc = spawn('node', [script, ...s.args], {
               cwd: projectRoot,
               env: { ...process.env, TRAIL_UNITS: units },
             })
             let stderrBuf = ''
+            // Every step prints as it works ("• fetching …", "✓ wrote …"). One
+            // that exits 0 having printed nothing did nothing, and is a
+            // failure, not a ✓ — that is how a skipped main() looked.
+            let saidAnything = false
             proc.stdout.on('data', (d) => {
               for (const line of d.toString().split('\n')) {
-                if (line.trim()) send('log', { id: s.id, line: line.trim() })
+                if (line.trim()) { saidAnything = true; send('log', { id: s.id, line: line.trim() }) }
               }
             })
             proc.stderr.on('data', (d) => {
               const t = d.toString()
               stderrBuf += t
               for (const line of t.split('\n')) {
-                if (line.trim()) send('log', { id: s.id, line: line.trim(), stream: 'err' })
+                if (line.trim()) { saidAnything = true; send('log', { id: s.id, line: line.trim(), stream: 'err' }) }
               }
             })
             proc.on('close', (code) => {
-              send('step', { id: s.id, status: code === 0 ? 'done' : 'error', code })
-              resolve({ ok: code === 0, code, stderr: stderrBuf })
+              const silent = code === 0 && !saidAnything
+              if (silent) {
+                const line = `${s.script} exited without doing anything — treating the step as failed`
+                console.error(`[refresh] ${line}`)
+                send('log', { id: s.id, line, stream: 'err' })
+              }
+              const ok = code === 0 && !silent
+              send('step', { id: s.id, status: ok ? 'done' : 'error', code })
+              resolve({ ok, code, stderr: silent ? 'exited without doing anything' : stderrBuf })
             })
             proc.on('error', (err) => {
               send('log', { id: s.id, line: `spawn error: ${err.message}`, stream: 'err' })
@@ -430,7 +800,10 @@ function refreshApi(): Plugin {
    outside the TS project), so it is loaded per request like the other script
    imports here. */
 type FailureHint = (text: string) => string | null
-const AUTH_FIX = 'open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry here.'
+// A friend has no terminal on the owner's Mac (same rule as agent-run.mjs authFix).
+const AUTH_FIX = FRIEND
+  ? `${ASK_OWNER} to sign Claude Code in again, then retry here.`
+  : 'open a terminal, run `claude`, type `/login` and finish the browser sign-in, then retry here.'
 async function loadFailureHint(projectRoot: string): Promise<FailureHint> {
   try {
     const m = await import(path.join(projectRoot, 'scripts/agent-run.mjs')) as { failureHint: FailureHint }
@@ -441,6 +814,28 @@ async function loadFailureHint(projectRoot: string): Promise<FailureHint> {
     // so in the server log rather than swallowing it.
     console.error(`[chat] scripts/agent-run.mjs failed to load — CLI failures will be reported unclassified: ${(e as Error).message}`)
     return () => null
+  }
+}
+
+/* TRAIL_AGENT_DAILY_CAP (docs/PRD-accounts.md): chat spawns `claude` itself
+   rather than through runClaudeJson, so it counts its runs through the same
+   claimAgentRun in scripts/agent-run.mjs — one counter for the readout, the
+   race agents and chat. Unlike the classifier above, losing this module must
+   not degrade quietly: with a cap set, a run that cannot be counted is
+   refused rather than spent. */
+type ClaimAgentRun = (root: string) => Promise<unknown>
+async function loadClaimAgentRun(projectRoot: string): Promise<ClaimAgentRun> {
+  try {
+    const m = await import(path.join(projectRoot, 'scripts/agent-run.mjs')) as { claimAgentRun: ClaimAgentRun }
+    return m.claimAgentRun
+  } catch (e) {
+    const why = (e as Error).message
+    console.error(`[chat] scripts/agent-run.mjs failed to load — the daily AI allowance cannot be counted: ${why}`)
+    return async () => {
+      if ((process.env.TRAIL_AGENT_DAILY_CAP ?? '').trim()) {
+        throw new Error(`could not check today's AI allowance — scripts/agent-run.mjs failed to load: ${why}`)
+      }
+    }
   }
 }
 
@@ -499,6 +894,9 @@ const MAX_TURNS_SUBTYPE = 'error_max_turns'
    failure honestly instead of promising an answer we cannot deliver. */
 const RETRY_MIN_RUNWAY_MS = 60_000
 const RETRY_NUDGE = '\n\nIMPORTANT: a previous attempt at this exact question ran out of tool calls before answering. Do NOT open any files this time. Answer now, directly, from what you already know, and say plainly which data you could not consult.'
+
+/** The chat's answer before the first Strava sync (see chatApi). */
+const NO_TRAINING_YET = 'The coach needs your training first: connect Strava in Settings → Connections, then resync from the top bar.'
 
 function chatApi(): Plugin {
   const projectRoot = PROJECT_ROOT
@@ -562,12 +960,29 @@ function chatApi(): Plugin {
         // (race paragraph, goals, history), not re-derived from the file.
         let factsPath = ''
         let facts: { pacing?: unknown }
+        let noTraining = ''
         try {
           facts = await import(path.join(projectRoot, 'scripts/facts.mjs'))
-            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }> }) => m.loadFactsFromRoot(projectRoot))
-          factsPath = path.join(os.tmpdir(), `trail-chat-${Date.now()}.json`)
+            .then((m: { loadFactsFromRoot: (root: string) => Promise<{ pacing: unknown }>; NO_TRAINING_SNAPSHOT: string }) => {
+              noTraining = m.NO_TRAINING_SNAPSHOT
+              return m.loadFactsFromRoot(projectRoot)
+            })
+          // os.tmpdir() for the owner; under the root for a friend, whose run
+          // may read nothing outside it (scripts/lib.mjs scratchDir)
+          const { scratchDir } = await import(path.join(projectRoot, 'scripts/lib.mjs')) as { scratchDir: (root: string) => Promise<string> }
+          factsPath = path.join(await scratchDir(projectRoot), `trail-chat-${Date.now()}.json`)
           fs.writeFileSync(factsPath, JSON.stringify(facts, null, 2))
         } catch (e) {
+          // Nothing synced yet (a new person, before their first resync): not
+          // a failure, and nothing for the coach to read. Said in a sentence
+          // the chat shows as its answer, no run spent — and no terminal
+          // command, which a person behind the gate cannot type.
+          if (noTraining && (e as { code?: unknown }).code === noTraining) {
+            res.statusCode = 409
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ code: 'no_training', error: NO_TRAINING_YET }))
+            return
+          }
           res.statusCode = 500
           res.end(`facts error: ${(e as Error).message}`)
           return
@@ -576,6 +991,7 @@ function chatApi(): Plugin {
         // loaded before the spawn so the close handlers below can classify
         // synchronously
         const failureHint = await loadFailureHint(projectRoot)
+        const claimAgentRun = await loadClaimAgentRun(projectRoot)
 
         // SSE start
         res.writeHead(200, {
@@ -629,7 +1045,8 @@ function chatApi(): Plugin {
           console.warn(`[chat] race_state block is ~${stateTokens} tokens, over the ~${coachPrompt.RACE_STATE_WARN_TOKENS}-token guideline — it is resent every turn and eats into the ${CHAT_MAX_TURNS}-turn budget`)
         }
         console.log(`[chat] prompt ~${promptTokens} tokens (race_state ~${stateTokens}); budget ${CHAT_MAX_TURNS} turns / ${CHAT_TIMEOUT_MS / 1000}s`)
-        send('start', { facts_path: factsPath, race_state_tokens: stateTokens })
+        // (no path for a friend: theirs sits under the owner's home)
+        send('start', { ...(FRIEND ? {} : { facts_path: factsPath }), race_state_tokens: stateTokens })
 
         let stdout = ''
         let stderrLast = ''
@@ -642,20 +1059,35 @@ function chatApi(): Plugin {
         const startedAt = Date.now()
         const hb = setInterval(() => send('heartbeat', { t: Date.now() }), 4000)
 
-        const startAttempt = (promptText: string, maxTurns: number) => {
-          stdout = ''
-          stderrLast = ''
-          proc = spawn('claude', [
+        // How this backend spawns the CLI — web/backend-env.ts agentSpawn, the
+        // one place the friend sandbox is built (runClaudeJson uses it too):
+        // the owner's chat exactly as before, a friend's confined to their root.
+        const spawnSpec = (promptText: string, maxTurns: number) => agentSpawn({
+          args: [
             '-p', promptText,
             '--output-format', 'json',
             '--model', coachPrompt.COACH_MODEL,
             '--max-turns', String(maxTurns),
-            '--allowedTools', 'Read',
             '--append-system-prompt', sysPrompt,
-          // stdin must be ignored (as in scripts/coach.mjs) — the default pipe
-          // stays open forever, and the CLI stalls 3s in -p mode waiting on it,
-          // then emits a "no stdin data received" warning that pollutes stderr.
-          ], { cwd: projectRoot, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+          ],
+          allowedTools: ['Read'],
+          cwd: projectRoot,
+          root: projectRoot,
+        })
+        const startAttempt = (promptText: string, maxTurns: number) => {
+          stdout = ''
+          stderrLast = ''
+          let spec: ReturnType<typeof spawnSpec>
+          try { spec = spawnSpec(promptText, maxTurns) } catch (e) { onProcError(e as Error); return }
+          proc = spawn('claude', spec.args, {
+            cwd: spec.cwd,
+            env: spec.env,
+            detached: true,
+            // stdin must be ignored (as in scripts/coach.mjs) — the default pipe
+            // stays open forever, and the CLI stalls 3s in -p mode waiting on it,
+            // then emits a "no stdin data received" warning that pollutes stderr.
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
 
           proc.stdout!.on('data', (d) => { stdout += d })
           proc.stderr!.on('data', (d) => {
@@ -706,9 +1138,31 @@ function chatApi(): Plugin {
           cleanup()
         })
 
+        // One run against TRAIL_AGENT_DAILY_CAP, claimed before every spawn —
+        // the max-turns retry and the TRAIL_FAKE_AGENT reply included. False
+        // means do not spawn: either today's allowance is spent (said on the
+        // stream, which is then closed, like a usage limit) or the request
+        // ended while the claim waited on the counter's lock.
+        const claimRun = async (): Promise<boolean> => {
+          try {
+            await claimAgentRun(projectRoot)
+          } catch (e) {
+            const message = failureHint((e as Error).message) ?? (e as Error).message
+            console.warn(`[chat] not spawning claude: ${message}`)
+            send('error', { message })
+            send('done', { ok: false })
+            cleanup()
+            if (!res.writableEnded) res.end()
+            return false
+          }
+          return !cleanedUp && !res.writableEnded
+        }
+
         function onProcError(err: Error) {
           const msg = (err as NodeJS.ErrnoException).code === 'ENOENT'
-            ? '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server'
+            ? (FRIEND
+              ? `the coach is not available right now — ${ASK_OWNER}`
+              : '`claude` CLI not found in PATH — install Claude Code (https://claude.com/claude-code) and restart the dev server')
             : `failed to start claude: ${err.message}`
           console.error(`[chat] ${msg}`)
           send('error', { message: msg })
@@ -744,9 +1198,13 @@ function chatApi(): Plugin {
             return false
           }
           retried = true
-          console.warn('[chat] hit the turn limit — retrying once, no-tools')
-          send('notice', { message: 'took too long gathering data — answering from what was read' })
-          startAttempt(prompt + RETRY_NUDGE, 3)
+          // the retry is a second paid run, claimed like the first
+          void claimRun().then((ok) => {
+            if (!ok) return
+            console.warn('[chat] hit the turn limit — retrying once, no-tools')
+            send('notice', { message: 'took too long gathering data — answering from what was read' })
+            startAttempt(prompt + RETRY_NUDGE, 3)
+          })
           return true
         }
 
@@ -955,7 +1413,21 @@ function chatApi(): Plugin {
            Read per request and synchronously, like the seam it mirrors: a
            test that wants a different reply between turns only has to rewrite
            the file. An unreadable file is an error on the stream, never a
-           quiet fall-through to a real spawn. */
+           quiet fall-through to a real spawn.
+
+           The run is claimed against the daily cap first, either way, so the
+           cap is testable without spend. */
+        // The sandbox is built once before the run is counted: a friend's root
+        // that cannot be resolved is a refusal, never a wider run.
+        try { spawnSpec(prompt, CHAT_MAX_TURNS) } catch (e) {
+          console.error(`[chat] not spawning claude: ${(e as Error).message}`)
+          send('error', { message: FRIEND ? `the coach is not available right now — ${ASK_OWNER}` : `failed to start claude: ${(e as Error).message}` })
+          send('done', { ok: false })
+          cleanup()
+          res.end()
+          return
+        }
+        if (!(await claimRun())) return
         const fakeAgentFile = (process.env.TRAIL_FAKE_AGENT || '').trim()
         if (fakeAgentFile) {
           let canned: string
@@ -996,7 +1468,8 @@ function calendarSyncApi(): Plugin {
   const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 240)
   let queue: Promise<unknown> = Promise.resolve()
   const run = () => new Promise<SyncResult>((resolve) => {
-    const proc = spawn('node', [path.join(projectRoot, 'scripts/sync-google-cal.mjs')], { cwd: projectRoot })
+    // the real path, as in refreshApi: a symlinked one skipped main()
+    const proc = spawn('node', [realOrSelf(path.join(projectRoot, 'scripts/sync-google-cal.mjs'))], { cwd: projectRoot })
     let err = ''
     let timedOut = false
     // resolve only once the process is really gone, so the next run never
@@ -1342,7 +1815,7 @@ function settingsApi(): Plugin {
               preferences: state.preferences ?? {},
               goals,
               goals_error: goalsErrors.length
-                ? `config/goals.json: ${goalsErrors.join('; ')} — fix it here or by hand`
+                ? `config/goals.json: ${goalsErrors.join('; ')} — fix it here${FRIEND ? '' : ' or by hand'}`
                 : null,
               calendar: {
                 childcare_markers: profile.childcare_markers ?? [],
@@ -1354,11 +1827,14 @@ function settingsApi(): Plugin {
                 available: readAccountCalendars(),
               },
               calendar_error: corrupt
-                ? 'config/profile.json exists but failed to parse — calendar edits are disabled until it is fixed by hand'
+                ? `config/profile.json exists but failed to parse — calendar edits are disabled until it is fixed ${FRIEND ? `(${ASK_OWNER})` : 'by hand'}`
                 : null,
               physiology,
               physiology_warnings: physiologyWarnings,
               today: localToday(),
+              // behind the accounts gate (TRAIL_GATED=1): the connections UI
+              // offers in-browser connect flows instead of terminal commands
+              gated: GATED,
             })
             return
           }
@@ -1403,7 +1879,7 @@ function settingsApi(): Plugin {
             // refuse the whole write BEFORE touching anything if a profile.json
             // edit (calendar or physiology) would be based on a corrupt file
             if ((calendar || physiology) && readProfile().corrupt) {
-              json(409, { error: 'config/profile.json exists but could not be parsed — fix it by hand first; refusing to overwrite it' })
+              json(409, { error: `config/profile.json exists but could not be parsed — ${FRIEND ? ASK_OWNER : 'fix it by hand first'}; refusing to overwrite it` })
               return
             }
 
@@ -1637,14 +2113,10 @@ function raceCreateApi(): Plugin {
   const BODY_MAX_BYTES = 64 * 1024
   /* Same rule as the intake's uploads: a path the server will read has to be
      under a directory the upload endpoint writes to, or inside the repo. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
+  /* GPX bytes of creates still copying: several at once can name one upload,
+     and none of their copies is on disk yet when the next one asks. */
+  let copying = 0
   type QuickCreate = (opts: Record<string, unknown>) => Promise<{
     slug: string
     dir: string
@@ -1701,19 +2173,26 @@ function raceCreateApi(): Plugin {
         /* The upload's path, checked twice: the shape here, the safe roots
            below — neither alone keeps this from becoming a file-copy API. */
         const rawGpx = body.gpx as { path?: unknown } | string | undefined
-        const gpxPath = typeof rawGpx === 'string'
+        const sentGpx = typeof rawGpx === 'string'
           ? rawGpx
           : typeof rawGpx?.path === 'string' ? rawGpx.path : null
+        const gpxPath = sentGpx ? resolveUpload(projectRoot, sentGpx) : null
         if (gpxPath) {
           if (path.extname(gpxPath).toLowerCase() !== '.gpx') {
             json(res, 415, { error: 'gpx: a .gpx file from /api/race-intake/upload is expected' })
             return
           }
           if (!insideSafeRoot(gpxPath)) {
-            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload (or inside the project): ${gpxPath}` })
+            json(res, 400, { error: `gpx: must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${sentGpx}${USED_UPLOAD}` })
             return
           }
         }
+
+        // refused before the upload is used, so it is kept for another try
+        let gpxBytes = 0
+        try { if (gpxPath) gpxBytes = fs.statSync(gpxPath).size } catch { /* quickCreateRace says it is not there */ }
+        if (overQuota(res, copying + gpxBytes)) return
+        copying += gpxBytes
 
         let created: Awaited<ReturnType<QuickCreate>>
         try {
@@ -1737,6 +2216,10 @@ function raceCreateApi(): Plugin {
           if (status === 500) console.error(`[race-create] ${(e as Error).message}`)
           json(res, status, { error: (e as Error).message })
           return
+        } finally {
+          copying -= gpxBytes
+          // the race folder has its own course.gpx; the build reads that one
+          if (gpxPath) discardUploads(projectRoot, [gpxPath])
         }
 
         // The folder is already valid and already answers the switcher; the
@@ -2468,7 +2951,8 @@ function nutritionFile(): Plugin {
      POST /api/race-intake/build — { slug } → stage 2 (raceBuildApi below).
      POST /api/race-intake/plan — { slug } → stage 3 (racePlanApi below).
      POST /api/race-intake/upload — raw file bytes plus an `X-Filename` header,
-       saved under os.tmpdir(); answers { name, path } to hand to the intake.
+       saved under uploadDir() (os.tmpdir(), or a friend's <root>/.trail/uploads);
+       answers { name, path } to hand to the intake.
        Raw body rather than multipart on purpose: multipart needs a parser
        dependency, and this endpoint carries exactly one file and no fields.
      POST /api/race-intake — { site_url, extra_urls[], year, uploads[], notes,
@@ -2538,6 +3022,7 @@ function raceBuildApi(): Plugin {
         // finding 3): a build/plan/refresh for the same slug — whichever
         // one — while one is already running is refused rather than started,
         // since any of them can write this same race.json.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'build')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'build')} for "${slug}" is already running` })
           return
@@ -2663,6 +3148,7 @@ function racePlanApi(): Plugin {
         // finding 3): shared with build/refresh — it spawns a paid
         // `claude -p` turn AND writes race.json, so it must not overlap
         // with either of them for the same slug, not just with itself.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'plan')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'plan')} for "${slug}" is already running` })
           return
@@ -2771,14 +3257,7 @@ function raceRefreshApi(): Plugin {
   const BODY_MAX_BYTES = 1024 * 1024
   /* The same pin raceIntakeApi puts on upload paths: a POST must not be able
      to name any file on the disk for the intake to copy into a race folder. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
 
   type RefreshMod = {
     runRefresh: (opts: Record<string, unknown>) => Promise<{ slug: string; dir: string; shadow: string; diff: Record<string, unknown> }>
@@ -2837,11 +3316,12 @@ function raceRefreshApi(): Plugin {
         for (const u of Array.isArray(body.uploads) ? body.uploads : []) {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
-          if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload (or inside the project): ${up.path}` })
+          const file = resolveUpload(projectRoot, up.path)
+          if (!insideSafeRoot(file)) {
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}${USED_UPLOAD}` })
             return
           }
-          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
+          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: file })
         }
         const siteUrl = typeof body.site_url === 'string' && /^https?:\/\/\S+$/i.test(body.site_url.trim())
           ? body.site_url.trim()
@@ -2856,6 +3336,7 @@ function raceRefreshApi(): Plugin {
         // finding 3): shared with build/plan — a refresh spawns two paid
         // `claude -p` turns and its accept step writes race.json, so it must
         // not overlap with a build or plan on the same slug either.
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'refresh')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'refresh')} for "${slug}" is already running` })
           return
@@ -2906,6 +3387,7 @@ function raceRefreshApi(): Plugin {
           send('error', { message })
           send('done', { ok: false, error: message })
         } finally {
+          discardUploads(projectRoot, uploads.map((u) => u.path))
           releaseSlugLock(slug)
           clearInterval(hb)
           if (!res.writableEnded) res.end()
@@ -2971,14 +3453,7 @@ function raceIntakeApi(): Plugin {
      to the dirs the upload endpoint writes to (plus the repo, for a file the
      owner already keeps in the project). Without this, a POST could ask the
      server to copy any file on the disk into a race folder. */
-  const safeRoots = [os.tmpdir(), '/tmp', '/private/tmp', projectRoot].map((p) => {
-    try { return fs.realpathSync(p) } catch { return p }
-  })
-  const insideSafeRoot = (p: string): boolean => {
-    let real: string
-    try { real = fs.realpathSync(p) } catch { return false }
-    return safeRoots.some((root) => real === root || real.startsWith(root + path.sep))
-  }
+  const insideSafeRoot = uploadReadable(projectRoot)
 
   const readBody = async (req: IncomingMessage, limit: number): Promise<Buffer | null> => {
     const chunks: Buffer[] = []
@@ -3001,6 +3476,9 @@ function raceIntakeApi(): Plugin {
         res.end(JSON.stringify(payload))
       }
 
+      // Uploads nothing ever used (a closed dialog, a killed backend).
+      if (FRIEND) sweepUploads(uploadDir(projectRoot))
+
       // Registered BEFORE /api/race-intake: connect matches by prefix in
       // registration order, so the intake handler never sees an upload.
       server.middlewares.use('/api/race-intake/upload', async (req, res) => {
@@ -3022,10 +3500,19 @@ function raceIntakeApi(): Plugin {
         try {
           // One dir per upload: two manuals named manual.pdf must not collide,
           // and the intake copies out of here rather than moving.
-          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-train-intake-upload-'))
+          if (FRIEND) {
+            // no await from here to the write, so two uploads cannot both fit
+            sweepUploads(uploadDir(projectRoot))
+            if (uploadsBytes(uploadDir(projectRoot)) + body.byteLength > FRIEND_UPLOADS_MAX_BYTES) {
+              json(res, 413, { error: `your uploads are full (${FRIEND_UPLOADS_MAX_BYTES / (1024 * 1024)} MB of unused files) — run the intake with the files already added, or try again in an hour` })
+              return
+            }
+          }
+          if (overQuota(res, body.byteLength)) return
+          const dir = fs.mkdtempSync(path.join(uploadDir(projectRoot), 'trail-train-intake-upload-'))
           const dest = path.join(dir, name)
           fs.writeFileSync(dest, body)
-          json(res, 200, { name, path: dest, bytes: body.byteLength })
+          json(res, 200, { name, path: FRIEND ? path.relative(projectRoot, dest) : dest, bytes: body.byteLength })
         } catch (e) {
           json(res, 500, { error: `could not save the upload: ${(e as Error).message}` })
         }
@@ -3059,11 +3546,12 @@ function raceIntakeApi(): Plugin {
         for (const u of Array.isArray(body.uploads) ? body.uploads : []) {
           const up = (u ?? {}) as { name?: unknown; path?: unknown }
           if (typeof up.path !== 'string' || !up.path) { json(res, 400, { error: 'uploads[].path: string required' }); return }
-          if (!insideSafeRoot(up.path)) {
-            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload (or inside the project): ${up.path}` })
+          const file = resolveUpload(projectRoot, up.path)
+          if (!insideSafeRoot(file)) {
+            json(res, 400, { error: `uploads[].path must be a file from /api/race-intake/upload${FRIEND ? '' : ' (or inside the project)'}: ${up.path}${USED_UPLOAD}` })
             return
           }
-          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: up.path })
+          uploads.push({ name: typeof up.name === 'string' && up.name ? path.basename(up.name) : path.basename(up.path), path: file })
         }
         const notes = typeof body.notes === 'string' ? body.notes.slice(0, 8000) : ''
         const refresh = body.refresh === true
@@ -3085,6 +3573,7 @@ function raceIntakeApi(): Plugin {
         // a URL guess) AND additionally takes the shared per-slug lock, so
         // this run is also mutually exclusive with a concurrent build/plan/
         // refresh on that folder, not just with another intake of it.
+        if (overQuota(res)) return
         const intakeTargetKey = `intake:${slugHint ?? normalizeUrlForLock(siteUrl)}`
         if (inFlightSlugs.has(intakeTargetKey)) {
           json(res, 409, { error: `an intake for "${slugHint ?? siteUrl}" is already running` })
@@ -3158,6 +3647,7 @@ function raceIntakeApi(): Plugin {
           send('error', { message })
           send('done', { ok: false, error: message })
         } finally {
+          discardUploads(projectRoot, uploads.map((u) => u.path))
           inFlightSlugs.delete(intakeTargetKey)
           if (slugHint) releaseSlugLock(slugHint)
           clearInterval(hb)
@@ -3235,7 +3725,7 @@ function courseFiles(): Plugin {
           }
           res.statusCode = 404
           res.end(JSON.stringify({
-            error: `races/${folder.slug}/build/${name} has not been generated — run \`npm run course:build -- --race ${folder.slug}\``,
+            error: `races/${folder.slug}/build/${name} has not been generated — ${FRIEND ? ASK_OWNER : `run \`npm run course:build -- --race ${folder.slug}\``}`,
           }))
           return
         }
@@ -3342,6 +3832,7 @@ function crewExportApi(): Plugin {
         try { knobs = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }
         catch { json(res, 400, { error: 'bad json' }); return }
 
+        if (overQuota(res)) return
         if (!acquireSlugLock(slug, 'crew-export')) {
           json(res, 409, { error: `${slugLockLabel(slug, 'crew-export')} for "${slug}" is already running` })
           return
@@ -3465,7 +3956,12 @@ export default defineConfig({
   // whose list endpoint answers — or 405s — every method it sees there. It
   // hands on everything else, so the slug-path plugins above are unaffected by
   // where it sits among them.
-  plugins: [react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi()],
+  // missingSnapshot404 is last on purpose: a root-level *.json nobody above
+  // answered, and that is not in publicDir, is a 404 (see its note).
+  // backendToken guards the HTTP server itself (see its note); friendStaticGuard
+  // is the first middleware: on a friend's backend it has to see every request
+  // before any other plugin's or Vite's own (see its note).
+  plugins: [backendToken(), friendStaticGuard(), gatedFlag(), react(), trackerFixtureApi(), refreshApi(), chatApi(), settingsApi(), calendarSyncApi(), raceResultApi(), raceTrackerApi(), crewExportApi(), raceAssetApi(), raceRefreshApi(), raceEditApi(), raceCreateApi(), raceSwitchApi(), raceApi(), nutritionFile(), courseFiles(), raceBuildApi(), racePlanApi(), raceIntakeApi(), missingSnapshot404()],
   // The snapshots the dashboard fetches statically (/strava.json, /state.json,
   // /oura.json, /coach.json, …) live in web/public, so the static side has to
   // follow TRAIL_PROJECT_ROOT exactly like the API side does — otherwise a
@@ -3473,6 +3969,9 @@ export default defineConfig({
   // real snapshots to the page. Identical to vite's default (<root>/public)
   // whenever the variable is unset.
   publicDir: path.join(PROJECT_ROOT, 'web', 'public'),
+  // A friend's backend has its own dependency cache (TRAIL_VITE_CACHE_DIR,
+  // above); everyone else keeps Vite's default.
+  ...(VITE_CACHE_DIR ? { cacheDir: VITE_CACHE_DIR } : {}),
   // Two entries. index.html is the app; crew.html is the crew export's shell
   // (PRD v2 §5) — built here so `npm run build` type-checks and bundles it
   // like everything else, and built AGAIN as one inlined file by
@@ -3490,9 +3989,11 @@ export default defineConfig({
   // silently claims the port so this app hops to 5174+ — which breaks the
   // Trail Train.app launcher's health check and any bookmark. strictPort makes a
   // genuine conflict fail LOUDLY instead of hopping; if 38100 is ever taken,
-  // something is actually wrong.
+  // something is actually wrong. Behind the accounts gate the gate owns 38100
+  // and hands each backend its own TRAIL_PORT (PORT above); strictPort holds
+  // there too.
   server: {
-    port: 38100,
+    port: PORT,
     strictPort: true,
     // `host` stays unset: loopback-only by default, and `npx vite --host`
     // is the deliberate opt-in (README → "Race day on your phone").
@@ -3502,6 +4003,12 @@ export default defineConfig({
     // the ones TRAIL_ALLOWED_ORIGINS already named get it. Omitted entirely
     // when the list is empty so the default config is byte-identical.
     ...(ALLOWED_HOSTS.size > 0 ? { allowedHosts: [...ALLOWED_HOSTS] } : {}),
+    // A friend's backend serves only the app, never the checkout's data
+    // (FRIEND_FS above), and watches only the app's code and config — not
+    // the owner's files, whose changes Vite would otherwise announce to the
+    // friend's page by name (backend-env.ts friendWatchIgnored). Omitted for
+    // everyone else: Vite's defaults.
+    ...(FRIEND ? { fs: FRIEND_FS, watch: { ignored: [friendWatchIgnored(__dirname)] } } : {}),
   },
-  preview: { port: 38100, strictPort: true },
+  preview: { port: PORT, strictPort: true },
 })

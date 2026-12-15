@@ -24,12 +24,14 @@
 // "this is what I am training for".
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useGated, useMe, useTerminalHints } from "../account/useGate";
 import { createPortal } from "react-dom";
 import { useRefresh } from "../data";
 import { THEME_PRESET_NAMES } from "../themes/presets";
 import { ThemePreview } from "../themes/ThemePreview";
 import type { Course, RaceAidStation, RaceBlock, RaceConfig } from "./types";
 import type { NutritionConfig } from "./nutrition-config";
+import { addAgain, refusedUploads, singleUse } from "./uploads";
 import { cellStyle, friendlyFetchError, inputStyle, runStage, useDialog, type StageEvent, type StageRow, type StageState } from "./dialogChrome";
 
 
@@ -99,6 +101,8 @@ const NEW_RACE_DRAFT_KEY = "bc.newRaceDraft";
 type NewRaceDraft = {
   siteUrl: string; extraUrls: string; year: string; notes: string; themePreset: string;
   uploads: { name: string; path: string; bytes: number }[];
+  /** names of files a run used up, still to be added again */
+  usedUp?: string[];
 };
 const draftHasContent = (d: Pick<NewRaceDraft, "siteUrl" | "extraUrls" | "notes" | "uploads">): boolean =>
   Boolean(d.siteUrl.trim() || d.extraUrls.trim() || d.notes.trim() || d.uploads.length);
@@ -114,7 +118,7 @@ const readNewRaceDraft = (openAt: string | null): NewRaceDraft | null => {
     const d = JSON.parse(raw) as Partial<NewRaceDraft>;
     const normalized: NewRaceDraft = {
       siteUrl: d.siteUrl ?? "", extraUrls: d.extraUrls ?? "", year: d.year ?? String(new Date().getFullYear() + 1),
-      notes: d.notes ?? "", themePreset: d.themePreset ?? "", uploads: d.uploads ?? [],
+      notes: d.notes ?? "", themePreset: d.themePreset ?? "", uploads: d.uploads ?? [], usedUp: d.usedUp ?? [],
     };
     return draftHasContent(normalized) ? normalized : null;
   } catch {
@@ -163,6 +167,11 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   parentSlug?: string | null;
   onClose: () => void;
 }) {
+  const gated = useGated() === true;
+  // A friend's intake has no web tools (web/backend-env.ts agentSpawn): it
+  // reads only what the fetch step brings down, and the copy says so.
+  const friend = useMe(gated)?.owner === false;
+  const hints = useTerminalHints() === true;
   const { reload } = useRefresh();
   const [slug, setSlug] = useState<string | null>(openAt);
   const [screen, setScreen] = useState<"form" | "review">(openAt ? "review" : "form");
@@ -188,6 +197,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
     ?? (parentSlug ? `Entered as a tune-up inside the ${parentSlug} block.` : ""));
   const [themePreset, setThemePreset] = useState<string>(() => readNewRaceDraft(openAt)?.themePreset ?? "");
   const [uploads, setUploads] = useState<{ name: string; path: string; bytes: number }[]>(() => readNewRaceDraft(openAt)?.uploads ?? []);
+  const [usedUp, setUsedUp] = useState<string[]>(() => readNewRaceDraft(openAt)?.usedUp ?? []);
   const [uploading, setUploading] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState(() => readNewRaceDraft(openAt) !== null);
 
@@ -230,11 +240,11 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   useEffect(() => {
     if (openAt !== null) return;
     try {
-      const draft: NewRaceDraft = { siteUrl, extraUrls, year, notes, themePreset, uploads };
+      const draft: NewRaceDraft = { siteUrl, extraUrls, year, notes, themePreset, uploads, usedUp };
       if (draftHasContent(draft)) localStorage.setItem(NEW_RACE_DRAFT_KEY, JSON.stringify(draft));
       else localStorage.removeItem(NEW_RACE_DRAFT_KEY);
     } catch { /* private browsing / storage disabled — best-effort only */ }
-  }, [openAt, siteUrl, extraUrls, year, notes, themePreset, uploads]);
+  }, [openAt, siteUrl, extraUrls, year, notes, themePreset, uploads, usedUp]);
 
   // The fix for round 1's data-loss bug (D8, above) had no escape hatch of
   // its own — ESC, backdrop, CANCEL and even a reload all now RESTORE a
@@ -246,7 +256,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
   const hasDraftContent = draftHasContent({ siteUrl, extraUrls, notes, uploads });
   const discardDraft = () => {
     setSiteUrl(""); setExtraUrls(""); setYear(String(new Date().getFullYear() + 1));
-    setNotes(""); setThemePreset(""); setUploads([]);
+    setNotes(""); setThemePreset(""); setUploads([]); setUsedUp([]);
     setRestoredDraft(false); // otherwise the "restored your unsent form" copy outlives the form it described
     try { localStorage.removeItem(NEW_RACE_DRAFT_KEY); } catch { /* best-effort */ }
   };
@@ -266,6 +276,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
         const saved = body as { name: string; path: string; bytes: number };
         setUploads((prev) => [...prev.filter((u) => u.path !== saved.path), saved]);
+        setUsedUp((prev) => prev.filter((n) => n !== saved.name));
       }
     } catch (e) {
       setError(friendlyFetchError(e));
@@ -302,6 +313,13 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
       setStageWarnings((p) => [...p, { stage, message: warnings.join(" · ") }]);
     };
 
+    let accepted = false;
+    const drop = (gone: typeof uploads) => {
+      if (gone.length === 0) return;
+      setUploads((prev) => prev.filter((u) => !gone.some((g) => g.path === u.path)));
+      setUsedUp(gone.map((g) => g.name));
+    };
+
     try {
       mark("intake", "running");
       const intake = await runStage("/api/race-intake", {
@@ -310,7 +328,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         year: year.trim(),
         uploads: uploads.map((u) => ({ name: u.name, path: u.path })),
         notes: notes.trim(),
-      }, events("intake"), ctrl.signal);
+      }, events("intake"), ctrl.signal, () => { accepted = true; });
       mark("intake", "done");
       const made = String(intake.slug ?? "");
       if (!made) throw new Error("the intake finished without naming a folder");
@@ -351,7 +369,11 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
         for (const s of STAGES) if (next[s.id] === "pending") next[s.id] = "skipped";
         return next;
       });
-      setRunError(friendlyFetchError(e));
+      const message = friendlyFetchError(e);
+      const refused = refusedUploads(message, uploads);
+      setRunError(refused.length ? addAgain(refused.map((u) => u.name)) : message);
+      // used up by this run, whatever broke: a retry has to be given them again
+      drop(accepted ? uploads.filter(singleUse) : refused);
     } finally {
       setRunning(false);
       abortRef.current = null;
@@ -440,12 +462,16 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
                   <Hint style={{ marginTop: 0, marginBottom: 4 }}>race site (required)</Hint>
                   <input
                     style={{ ...inputStyle, width: "100%" }}
-                    placeholder="https://www.sanjuansoftie.com/"
+                    placeholder="https://your-race.example/"
                     value={siteUrl}
                     autoFocus
                     onChange={(e) => setSiteUrl(e.target.value)}
                   />
-                  <Hint>the intake follows this page's own links to the runner's manual, the GPX, results and tracking</Hint>
+                  <Hint>
+                    {friend
+                      ? "the intake fetches this page and the files it links to directly (the runner's manual, the GPX, results, tracking) and reads only those: it cannot search the web or open further pages. Add any other page as an extra URL, or upload it. A GPX you upload becomes the course."
+                      : "the intake follows this page's own links to the runner's manual, the GPX, results and tracking"}
+                  </Hint>
                 </label>
                 <label style={{ display: "block", marginTop: 14 }}>
                   <Hint style={{ marginTop: 0, marginBottom: 4 }}>extra URLs</Hint>
@@ -487,6 +513,7 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
                       ))}
                     </ul>
                   )}
+                  {usedUp.length > 0 && <p role="status" style={{ fontSize: 11, color: "var(--lamp)", margin: "8px 0 0", lineHeight: 1.45 }}>{addAgain(usedUp)}</p>}
                   {error && <p style={{ fontSize: 11, color: "var(--ember)", margin: "8px 0 0", lineHeight: 1.45 }}>{error}</p>}
                   <Hint>a runner's manual whose aid chart is an image is rendered to page images and transcribed — that is the case this pipeline was built for</Hint>
                 </div>
@@ -554,7 +581,9 @@ export default function RaceIntake({ slug: openAt = null, parentSlug = null, onC
               borderTop: "1px solid var(--edge)", padding: "14px 28px", flexShrink: 0,
             }}>
               <span style={{ fontSize: 10.5, color: "var(--mist-mute)", marginRight: "auto", lineHeight: 1.4 }}>
-                stages 1 and 3 each cost one headless <code style={{ fontFamily: "var(--font-mono)" }}>claude -p</code> turn on your subscription
+                {hints
+                  ? <>stages 1 and 3 each cost one headless <code style={{ fontFamily: "var(--font-mono)" }}>claude -p</code> turn on your subscription</>
+                  : "stages 1 and 3 each use one AI run"}
               </span>
               {slug && (
                 <button className="chip" onClick={() => setScreen("review")} style={{ fontSize: 10 }}>
@@ -674,6 +703,7 @@ function ReviewScreen({ slug, onDone, onReload, onLockedChange, initialStageWarn
       via "Review…" (run() never ran), which is exactly "nothing to seed". */
   initialStageWarnings?: { stage: "build" | "plan"; message: string }[];
 }) {
+  const hints = useTerminalHints() === true;
   const [data, setData] = useState<ReviewPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string[] | null>(null);
@@ -1266,7 +1296,7 @@ function ReviewScreen({ slug, onDone, onReload, onLockedChange, initialStageWarn
               disabled={stage !== null || busy !== null || !race.date}
               onClick={() => void runStageAgain("plan")}
               title={race.date
-                ? "one headless claude -p turn: block targets, fuel plan, coach notes, theme suggestion"
+                ? `one ${hints ? "headless claude -p turn" : "AI run"}: block targets, fuel plan, coach notes, theme suggestion`
                 : "the block is counted back from race day — fill the date in above and save before spending an agent turn"}
             >
               {stage === "plan" ? "planning…" : "block + fuel"}

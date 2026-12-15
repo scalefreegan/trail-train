@@ -1,10 +1,20 @@
 import { codeChip, codeBlock, olStyle, linkLamp } from "./styles";
+import { ConnectService } from "../account/ConnectButton";
+import { useGated } from "../account/useGate";
 
 /* The connection steps, written once: settings → Connections shows them all,
    and the today view's "not connected" notices show the ring's and the
-   calendar's. */
+   calendar's. Behind the accounts gate each is a Connect button instead:
+   nobody reaching the app over the tailnet can run a command on its machine. */
 
 export function StravaSetupSteps() {
+  const gated = useGated();
+  if (gated == null) return null;
+  if (gated) return <ConnectService service="strava" />;
+  return <StravaCommands />;
+}
+
+export function StravaCommands() {
   return (
     <ol style={olStyle}>
       <li>
@@ -39,6 +49,13 @@ export function CoachSetupSteps() {
 }
 
 export function OuraSetupSteps() {
+  const gated = useGated();
+  if (gated == null) return null;
+  if (gated) return <ConnectService service="oura" />;
+  return <OuraCommands />;
+}
+
+export function OuraCommands() {
   return (
     <ol style={olStyle}>
       <li>
@@ -64,6 +81,13 @@ export function OuraSetupSteps() {
 }
 
 export function GoogleSetupSteps() {
+  const gated = useGated();
+  if (gated == null) return null;
+  if (gated) return <ConnectService service="google" />;
+  return <GoogleCommands />;
+}
+
+export function GoogleCommands() {
   return (
     <ol style={olStyle}>
       <li>

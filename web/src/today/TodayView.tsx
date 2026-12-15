@@ -7,7 +7,10 @@ import {
   briefAgeDays, connectionNotices, leadSentences, loadStanding, localDay, readBrief,
   recoveryStanding, upcomingDays, type BriefDay, type ConnectionNotice, type Tone,
 } from "./standing";
-import { GoogleSetupSteps, OuraSetupSteps } from "../setup/steps";
+import { GoogleSetupSteps, OuraSetupSteps, GoogleCommands, OuraCommands } from "../setup/steps";
+import { useConnections, useGated, useTerminalHints } from "../account/useGate";
+import { ConnectService } from "../account/ConnectButton";
+import { SERVICE_NAME } from "../account/gateContract";
 import { codeBlock, olStyle } from "../setup/styles";
 
 /* ------------------------------------------------------------------ */
@@ -54,7 +57,18 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
   const { data: agent, missing: agentMissing } = useAgentReadout();
   const oura = useOura();
   const cal = useGoogleCal();
-  const { currentWeek, activities } = useStrava();
+  const strava = useStrava();
+  const { currentWeek, activities } = strava;
+  const gated = useGated() === true;
+  const connections = useConnections(gated);
+  // No Strava snapshot at all (a new person): whether it is linked at the gate
+  // and only waits for a resync, or not linked (or ungated: not set up) yet.
+  // Behind the gate, not said until the gate has answered.
+  const stravaMissing = !strava.loading && strava.fetchedAt == null && strava.error === "HTTP 404";
+  const noRuns: "unlinked" | "linked" | null = !stravaMissing ? null
+    : !gated ? "unlinked"
+    : connections.data?.strava.connected === true ? "linked"
+    : connections.data || connections.failed ? "unlinked" : null;
   const { race, viewing, totalWeeks } = useBlockConfig();
   const [whyOpen, setWhyOpen] = useState(false);
   const [openDay, setOpenDay] = useState<string | null>(null);
@@ -121,7 +135,17 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
         ) : (
           <>
             <h1 id="today-headline" className="today-headline">{agentMissing ? "No coach readout yet" : "Loading the coach…"}</h1>
-            {agentMissing && <p className="today-summary">Resync to have the coach read your training and write today's call.</p>}
+            {agentMissing && (noRuns === "unlinked" ? (
+              // a resync with no Strava fails at its first step: connecting is step one
+              <p className="today-summary">
+                Connect Strava first, so the coach has your runs to read:{" "}
+                <a href="#/settings/connections/strava">Settings → Connections → Strava</a>. Then resync.
+              </p>
+            ) : noRuns === "linked" ? (
+              <p className="today-summary">Strava is linked, with nothing pulled in yet. Resync to bring your runs in, and the coach will write today's call.</p>
+            ) : (
+              <p className="today-summary">Resync to have the coach read your training and write today's call.</p>
+            ))}
           </>
         )}
         {brief && age != null && age > 0 && (
@@ -295,7 +319,8 @@ export function TodayView({ facts, hasRaceView, onTrends, onCoach, onView }: Tod
  * One connection that needs the athlete, with what to do about it shown HERE
  * rather than on another tab: a warning when a connection has gone quiet
  * (sign in again), an info when it was never made (first-time setup). Both
- * end the same way — the commands run in a terminal, then a resync.
+ * end the same way — the commands run in a terminal (behind the accounts gate,
+ * a Connect button), then a resync.
  */
 function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const [open, setOpen] = useState(false);
@@ -303,6 +328,16 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
   const warn = notice.level === "warn";
   const calendar = notice.kind === "calendar";
   const what = calendar ? "calendar" : "ring";
+  const gated = useGated() === true;
+  const hints = useTerminalHints() === true;
+  const connections = useConnections(gated);
+  const service = calendar ? "google" : "oura";
+  const unavailable = connections.data?.[service]?.available === false;
+  // linked at the gate with nothing pulled in yet: it is not "not connected",
+  // as the Connections card says ("not synced yet"), and a resync is the step
+  const pending = gated && notice.mode === "connect" && connections.data?.[service]?.connected === true;
+  // behind the gate, offer the steps only once it is known there is something to connect
+  const offered = !unavailable && !pending && (!gated || connections.data != null || connections.failed);
   const id = `connect-${notice.kind}`;
   const resync = (
     <button type="button" className="today-btn" disabled={syncing} onClick={refresh} style={{ marginTop: 6 }}>
@@ -310,25 +345,48 @@ function ConnectNotice({ notice }: { notice: ConnectionNotice }) {
     </button>
   );
   const Full = calendar ? GoogleSetupSteps : OuraSetupSteps;
+  const Commands = calendar ? GoogleCommands : OuraCommands;
   return (
     <div
       className="today-card" role="group" aria-label={`${what} connection`}
       style={{ borderColor: warn ? "var(--lamp-deep)" : "var(--edge-bright)" }}
     >
       <div className="eyebrow" style={{ color: warn ? "var(--lamp)" : "var(--mist-dim)" }}>
-        {warn ? "Needs you" : "Optional · set up"}
+        {unavailable && !warn ? "Not available" : warn ? "Needs you" : pending ? "Not synced yet" : "Optional · set up"}
       </div>
-      <p style={{ marginTop: 6, fontSize: 15, lineHeight: 1.5 }}>{notice.text}</p>
-      <button
-        type="button" className="today-btn" style={{ marginTop: 12 }}
-        aria-expanded={open} aria-controls={open ? id : undefined}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? "Hide the steps" : `Show how to ${notice.mode} the ${what}`}
-      </button>
-      {open && (
+      <p style={{ marginTop: 6, fontSize: 15, lineHeight: 1.5 }}>
+        {pending
+          ? `${SERVICE_NAME[service]} is linked, with nothing pulled in yet. Resync to bring it in.`
+          : notice.text}
+      </p>
+      {pending && resync}
+      {/* nothing to connect to: say so here, as the Connections card does */}
+      {unavailable && <ConnectService service={service} />}
+      {offered && (
+        <button
+          type="button" className="today-btn" style={{ marginTop: 12 }}
+          aria-expanded={open} aria-controls={open ? id : undefined}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "Hide the steps" : `Show how to ${notice.mode} the ${what}`}
+        </button>
+      )}
+      {offered && open && (
         <div id={id} className="today-steps">
-          {notice.mode === "connect" ? (
+          {gated ? (
+            <>
+              {notice.mode === "reconnect" && !calendar && <p>Open the Oura app on your phone and let the ring sync. Still nothing? Reconnect.</p>}
+              <Full />
+              {hints && (
+                <details>
+                  <summary>Or from a terminal, in the project's web folder</summary>
+                  <Commands />
+                </details>
+              )}
+              <p>Then pull the data in:</p>
+              {resync}
+            </>
+          ) : notice.mode === "connect" ? (
             <>
               <p>One-time setup. Commands run in a terminal, from the project's web folder.</p>
               <Full />

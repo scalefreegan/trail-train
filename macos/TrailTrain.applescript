@@ -19,6 +19,12 @@
 -- A fresh launch restarts the server (stopExistingServer), so opening the
 -- app always runs the checkout's current code.
 --
+-- Accounts mode (docs/PRD-accounts.md): with ~/.trail-train/gate.json present
+-- the helper runs the sign-in gate on the port instead (server-runner.sh), and
+-- the gate runs the owner's vite on 38110 and everyone else's. Then `/` is a
+-- sign-in redirect, so health asks the gate's own route, and Quit stops the
+-- gate, which takes its backends down with it.
+--
 -- The server runs on the FIXED port below (strictPort in vite.config.ts), so
 -- health checks and the dashboard URL are deterministic.
 -- Built and installed by macos/build-app.sh (osacompile -s for stay-open).
@@ -34,7 +40,53 @@ property dashUrl : "http://localhost:38100"
 -- a subcommand), and the pattern no longer matches its own text in the
 -- `sh -c "pgrep -f ..."` line that stopExistingServer's check runs.
 property killPattern : "/Users/brooks/Documents/git/trail-train/web/node_modules/.bin/vite($| --)"
+-- The gate, as the helper starts it: `node` with this absolute path and no
+-- arguments, so a worktree's gate (or one started by hand as a relative
+-- `node gate/server.mjs`) never matches. A running gate stops its own
+-- backends.
+property gatePattern : "/Users/brooks/Documents/git/trail-train/gate/server.mjs$"
+-- A backend a KILLED gate left running (kill -9, Force Quit): the gate
+-- starts each one exactly as `<node> <this checkout>/web/node_modules/vite/
+-- bin/vite.js --port <n> --host 127.0.0.1 --strictPort` (gate/supervisor.mjs,
+-- viteCommand), detached, so with its gate gone its parent is launchd (pid 1).
+-- Matched only then (pgrep -P 1) and only with exactly those arguments: a
+-- live gate's backends, and this checkout's ordinary `npm run dev` (argv
+-- node_modules/.bin/vite, its parent npm), never match. The owner's one
+-- holds 38110, where the next gate's owner backend has to start. (A gate
+-- starting up ends these itself too, from ~/.trail-train/backends; this is
+-- for a launch that finds no gate at all, only what one left.)
+property orphanPattern : "^[^ ]+ /Users/brooks/Documents/git/trail-train/web/node_modules/vite/bin/vite\\.js --port [0-9]+ --host 127\\.0\\.0\\.1 --strictPort$"
+-- Ends each one: everything below it first, read in one pass before
+-- anything is signalled (a coach run leads its own group, and an agent run
+-- is started by a script the vite ran, so both are a level or two down, and
+-- once their parent is gone they could no longer be found), each with the
+-- group it leads, then its own group; TERM, and KILL to whatever is still
+-- there after 5 s. Run by /bin/sh with the pattern as $1 (stopOrphanBackends).
+property orphanStop : "desc() { for c in $(pgrep -P $1); do echo $c; desc $c; done; }; alive() { for c; do kill -0 -- -$c 2>/dev/null || kill -0 $c 2>/dev/null && return 0; done; return 1; }; sig() { s=$1; shift; for c; do kill -$s -- -$c 2>/dev/null || kill -$s $c 2>/dev/null; done; }; for p in $(pgrep -P 1 -f \"$1\"); do t=$(desc $p; echo $p); sig TERM $t; i=0; while [ $i -lt 20 ] && alive $t; do sleep 0.25; i=$((i+1)); done; alive $t && sig KILL $t; done; true"
+-- Stops this checkout's gate: $1 is gatePattern, $2 the signal. TERM goes
+-- to the gate (its group, when it leads one: the helper starts it so), and
+-- the gate stops its backends and everything they started itself. KILL is
+-- for a gate still there 10 s after TERM: hung, so it will stop nothing.
+-- It is frozen first (STOP: it starts nothing more), then everything below
+-- it is read in one pass while the tree still holds together — the vites, a
+-- script one ran, and the `claude` runs those started detached, each in a
+-- group and session of its own, which would otherwise be re-parented to
+-- launchd and run on where no later gate or launch could find them — and
+-- each of those, with the group it leads, is killed before the gate is.
+-- Run by /bin/sh (stopServers); never matches its own shell.
+property gateStop : "desc() { for c in $(pgrep -P $1); do echo $c; desc $c; done; }; for p in $(pgrep -f \"$1\"); do [ $p = $$ ] || [ $p = $PPID ] && continue; if [ \"$2\" = KILL ]; then kill -STOP $p 2>/dev/null; for c in $(desc $p); do kill -KILL -- -$c 2>/dev/null || kill -KILL $c 2>/dev/null; done; fi; kill -$2 -- -$p 2>/dev/null || kill -$2 $p 2>/dev/null; done; true"
 property wasUp : false
+-- set at each launch from gateConfigured(); the helper decides by the same file
+property gated : false
+
+on gateConfigured()
+	try
+		do shell script "test -f ~/.trail-train/gate.json"
+		return true
+	on error
+		return false
+	end try
+end gateConfigured
 
 on serverUp()
 	-- Match a string only the dashboard serves, not a bare 200. strictPort
@@ -43,9 +95,20 @@ on serverUp()
 	-- the browser to it. The whole reason 38100 was chosen was to make a
 	-- collision detectable — so detect it. The app's <title> is the marker
 	-- (tt-yib.5: it used to be the race name, which changes per race).
+	-- Behind the gate, `/` is a redirect to sign-in (or a 401) with no marker
+	-- in it, so ask the gate's health route, which answers without a session.
+	-- Its marker is its own: a plain vite serves its index page (title and
+	-- all) for any path, and must not pass for a gate.
+	if gated then
+		set probeUrl to dashUrl & "/__gate/health"
+		set marker to "Trail Train gate"
+	else
+		set probeUrl to dashUrl
+		set marker to "Trail Train"
+	end if
 	try
-		set body to do shell script "curl -s --max-time 2 " & dashUrl
-		return body contains "Trail Train"
+		set body to do shell script "curl -s --max-time 2 " & probeUrl
+		return body contains marker
 	on error
 		return false
 	end try
@@ -166,33 +229,69 @@ end openDashboard
 -- this checkout is stopped first and a new one started: otherwise a
 -- server left running for days (a manual `npm run dev`, or one that outlived
 -- its Dock icon) keeps serving whatever it loaded, and quitting and
--- reopening the app changes nothing. Only a server matching killPattern
--- (this checkout's vite) is stopped: a worktree's server, or a stranger on
--- the port, is never touched. A click while the app is running (reopen)
--- still just focuses the tab.
+-- reopening the app changes nothing. Only a server matching killPattern or
+-- gatePattern (this checkout's vite or gate) is stopped: a worktree's server,
+-- or a stranger on the port, is never touched. A click while the app is
+-- running (reopen) still just focuses the tab.
 on stopExistingServer()
-	try
-		do shell script "pgrep -f " & quoted form of killPattern
-	on error
-		return -- none of ours running
-	end try
+	if not (serverRunning(killPattern) or serverRunning(gatePattern) or orphansRunning()) then return -- none of ours running
 	try
 		do shell script "echo " & quoted form of ("[launcher] fresh launch: stopping the running server " & (current date)) & " >> ~/Library/Logs/TrailTrain.log"
 	end try
-	try
-		do shell script "pkill -f " & quoted form of killPattern
-	end try
-	-- wait for it to let go of the port (TERM first, KILL after 10 s)
+	stopServers("TERM")
+	-- wait for it to let go of the port (TERM first, KILL after 10 s). A
+	-- gate closes its port first and then stops its backends, so wait for
+	-- the gate itself to be gone: the next gate's owner backend needs 38110.
 	repeat with i from 1 to 30
-		if not portBound() then return
-		if i = 20 then
-			try
-				do shell script "pkill -9 -f " & quoted form of killPattern
-			end try
-		end if
+		if not (portBound() or serverRunning(gatePattern)) then return
+		if i = 20 then stopServers("KILL")
 		delay 0.5
 	end repeat
 end stopExistingServer
+
+on serverRunning(pattern)
+	try
+		do shell script "pgrep -f " & quoted form of pattern
+		return true
+	on error
+		return false
+	end try
+end serverRunning
+
+on orphansRunning()
+	try
+		do shell script "pgrep -P 1 -f " & quoted form of orphanPattern
+		return true
+	on error
+		return false
+	end try
+end orphansRunning
+
+-- Backends a killed gate left running (orphanPattern); returns once they are
+-- gone (at most ~5 s: TERM, then KILL).
+on stopOrphanBackends()
+	try
+		do shell script "/bin/sh -c " & quoted form of orphanStop & " sh " & quoted form of orphanPattern
+	end try
+end stopOrphanBackends
+
+-- Stop this checkout's server, whichever kind is up. vite by its command
+-- line, as always. The gate through its process group: the helper starts it
+-- as a group leader, and TERM lets it stop the backends it started before it
+-- exits (with everything they started, detached coach runs included). KILL
+-- gives it no such chance, so then everything below it goes first (gateStop).
+-- A gate that does not lead a group (started under npm) has no group of its
+-- own to signal, and only the gate is signalled. Backends a killed gate left
+-- behind go too, whatever the signal (stopOrphanBackends escalates by itself).
+on stopServers(sig)
+	try
+		do shell script "pkill -" & sig & " -f " & quoted form of killPattern
+	end try
+	try
+		do shell script "/bin/sh -c " & quoted form of gateStop & " sh " & quoted form of gatePattern & " " & sig
+	end try
+	stopOrphanBackends()
+end stopServers
 
 on portBound()
 	try
@@ -205,6 +304,7 @@ end portBound
 
 on run
 	stopExistingServer()
+	set gated to gateConfigured()
 	if not serverUp() then
 		startServer()
 		if serverUp() then
@@ -222,7 +322,10 @@ end run
 
 -- double-clicking the icon while already running lands here: focus, don't fork
 on reopen
-	if not serverUp() then startServer()
+	if not serverUp() then
+		set gated to gateConfigured()
+		startServer()
+	end if
 	openDashboard()
 end reopen
 
@@ -239,8 +342,6 @@ on idle
 end idle
 
 on quit
-	try
-		do shell script "pkill -f " & quoted form of killPattern
-	end try
+	stopServers("TERM")
 	continue quit
 end quit

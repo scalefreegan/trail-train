@@ -25,7 +25,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { isMainModule, projectRoot, writeJsonAtomic } from "./lib.mjs";
 import { loadConfig, ensureToken } from "./strava-auth.mjs";
 import { smoothProfile, detectClimbs, gainBetween } from "./climb-lib.mjs";
 
@@ -517,7 +517,7 @@ async function main() {
 
 // Only as a command. scripts/race-result.mjs imports fetchActivityStreams from
 // here, and an import must never kick off the whole sweep.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

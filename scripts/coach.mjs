@@ -18,10 +18,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { fileURLToPath } from "node:url";
 import { loadFactsFromRoot } from "./facts.mjs";
 import { loadState, saveState, mergeAgentUpdate } from "./state.mjs";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, projectRoot, scratchDir, writeJsonAtomic } from "./lib.mjs";
 import { runClaudeJson, extractJson } from "./agent-run.mjs";
 import { attachBrief } from "./coach-brief.mjs";
 import { capReadout } from "./coach-limits.mjs";
@@ -84,7 +83,8 @@ async function main() {
     process.exit(2);
   }
   if (!facts.recovery) console.warn("• oura.json missing — agent will reason on strava alone");
-  const factsPath = path.join(os.tmpdir(), `trail-facts-${Date.now()}.json`);
+  // Under the root for a friend: their run may read nothing outside it.
+  const factsPath = path.join(await scratchDir(ROOT), `trail-facts-${Date.now()}.json`);
   await fs.writeFile(factsPath, JSON.stringify(facts, null, 2));
   const focus = coachFocus(facts);
   console.log(facts.race
@@ -147,9 +147,18 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
     maxTurns: MAX_TURNS,
     timeoutSec: TIMEOUT,
     cwd: ROOT,
+    root: ROOT,
     model: MODEL,
     allowedTools: ["Read"],
+  }).catch(async (e) => {
+    // The facts digest is this run's scratch: a run that never produced a
+    // readout — refused by the daily cap, or failed — must not leave it behind.
+    await fs.unlink(factsPath).catch(() => {});
+    throw e;
   });
+  // The agent is done with the digest (the facts stay in memory): remove it
+  // now, so a reply that fails to parse below does not leave it behind.
+  await fs.unlink(factsPath).catch(() => {});
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const numTurns = wrapper.numTurns;
   const cost = wrapper.costUsd;
@@ -183,7 +192,6 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
   for (const w of lengthWarnings) console.warn(`  ⚠ readout over its limit — ${w}`);
 
   await writeJsonAtomic(OUT_PATH, payload);
-  await fs.unlink(factsPath).catch(() => {});
 
   // Merge agent updates into persistent state.json (plan_blocks + new_notes
   // + new_context_items). The agent does NOT overwrite state directly; this
@@ -221,6 +229,6 @@ next 14 days ${focus.user_horizon}. Anchor every claim in real numbers from the 
 // Only when run as a script: MODEL_DEFAULT is imported elsewhere (the tests
 // that check both coach paths agree on a model), and importing this file must
 // never spawn a paid session.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => { console.error("\n✗", e.message || e); process.exit(1); });
 }

@@ -77,6 +77,8 @@ test('each account calendar is a switch; switching one on and another off is wha
 test('a save that never touched the switches leaves the list alone; an empty list is refused', async ({ page, request }) => {
   const before = await readIds()
   const get = await (await request.get('/api/settings')).json()
+  // the suite's server is not behind the accounts gate (no TRAIL_GATED)
+  expect(get.gated).toBe(false)
   expect(get.calendar.calendar_ids).toEqual(before)
   expect(get.calendar.available).toHaveLength(3)
 

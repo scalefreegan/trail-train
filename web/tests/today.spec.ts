@@ -256,8 +256,9 @@ test('a running sync never pushes settings off the bar: the mid stats give way, 
     await page.setViewportSize({ width, height: 700 })
     await page.goto('/')
     await expect(settings).toBeInViewport({ ratio: 1 })
-    const idleStats = await page.locator('.commandbar-mid > div').count()
-    expect(idleStats).toBeGreaterThan(0)
+    // generic mode's one stat, block week, comes with the Strava snapshot
+    // (none is made up before it), so it is waited for, not counted at once
+    await expect(page.locator('.commandbar-mid > div').first()).toBeVisible()
 
     await page.getByRole('button', { name: /resync$/i }).first().click()
     await expect(page.getByRole('button', { name: /syncing/i }).first()).toBeVisible()

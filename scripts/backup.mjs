@@ -6,6 +6,9 @@
 //   - races/**/{plan,result}.json, *.private.json  (per-race local files)
 //   - ~/.config/strava-mcp/config.json      (OAuth tokens — SENSITIVE)
 //   - ~/.config/oura/config.json            (OAuth tokens — SENSITIVE)
+//   - ~/.trail-train/ (TRAIL_GATE_HOME), when accounts are set up: gate.json,
+//     users.json and each invited person's root and tokens — all SENSITIVE,
+//     other people's data. Not sessions.json or logs/ (gate-backup.mjs says why).
 //
 // Writes to ~/Documents/trail-train-backups/<YYYY-MM-DD-HHmm>/
 // and keeps the last N (default 10) automatically. Run before risky changes
@@ -16,6 +19,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { gateHome, gateSources } from "./gate-backup.mjs";
 import { arg, projectRoot } from "./lib.mjs";
 
 const ROOT = projectRoot();
@@ -41,6 +45,7 @@ const SOURCES = [
   { from: path.join(ROOT, "config/active-race.json"),                to: "config/active-race.json",     optional: true },
   { from: path.join(ROOT, "config/goals.json"),                      to: "config/goals.json",           optional: true },
   { from: path.join(ROOT, "config/generic-plan.json"),               to: "config/generic-plan.json",    optional: true },
+  // os.homedir(), not lib.mjs secretsHome(), on purpose: an owner-only tool that backs up the owner's own machine-level tokens.
   { from: path.join(os.homedir(), ".config/strava-mcp/config.json"), to: "oauth/strava-mcp.config.json", optional: true, sensitive: true },
   { from: path.join(os.homedir(), ".config/oura/config.json"),       to: "oauth/oura.config.json",       optional: true, sensitive: true },
   { from: path.join(os.homedir(), ".config/google/tokens.json"),     to: "oauth/google.tokens.json",     optional: true, sensitive: true },
@@ -102,7 +107,8 @@ async function main() {
 
   console.log(`• backing up to ${dir}`);
   let total = 0, copied = 0, sensitiveCount = 0;
-  const sources = [...SOURCES, ...(await raceSources())];
+  const gate = gateHome();
+  const sources = [...SOURCES, ...(await raceSources()), ...(await gateSources(gate))];
   for (const s of sources) {
     const size = await copyIfExists(s.from, path.join(dir, s.to));
     if (size != null) {
@@ -121,6 +127,7 @@ async function main() {
   const manifest = {
     created_at: new Date().toISOString(),
     project_root: ROOT,
+    gate_home: gate,
     sources: sources.map((s) => s.to),
     note: "Backups directory is mode 0700; OAuth credentials are mode 0600. Do not commit, do not share.",
   };
@@ -130,7 +137,7 @@ async function main() {
 
   console.log(`\n✓ ${copied} files (${(total / 1024).toFixed(1)} KB) → ${dir}`);
   if (sensitiveCount > 0) {
-    console.log(`  ${sensitiveCount} files hold OAuth tokens or crew addresses — directory is mode 0700.`);
+    console.log(`  ${sensitiveCount} files hold OAuth tokens, crew addresses or invited people's data — directory is mode 0700.`);
   }
   console.log(`  Restore with: cp -r '${dir}/snapshots/'* web/public/`);
 }

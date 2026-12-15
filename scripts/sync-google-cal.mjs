@@ -19,8 +19,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import http from "node:http";
 import { exec } from "node:child_process";
-import { readCredentials, loadTokens, saveTokens } from "./google-keys.mjs";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { readCredentials, loadTokens, saveTokens, tokensPath } from "./google-keys.mjs";
+import { arg, isFriendBackend, projectRoot, writeJsonAtomic } from "./lib.mjs";
+
+/* A friend (behind the accounts gate) connects Google Calendar from the
+   browser, not with --auth — and must not be shown paths under the owner's
+   home. */
+const FRIEND_CONNECT = "connect Google Calendar from settings → connections";
 import { mapCalendarList } from "./calendar-list.mjs";
 
 // Resolve from the script location, not cwd — `npm run sync:google` executes
@@ -158,10 +163,10 @@ async function refreshAccessToken({ clientId, clientSecret }, tokens) {
 async function ensureToken(creds) {
   const tokens = await loadTokens();
   if (!tokens.refreshToken && !tokens.accessToken) {
-    throw new Error("not authorized — run with --auth first");
+    throw new Error(isFriendBackend() ? `Google Calendar is not connected — ${FRIEND_CONNECT}` : "not authorized — run with --auth first");
   }
   if (!tokens.expiresAt || tokens.expiresAt * 1000 < Date.now() + 60_000) {
-    if (!tokens.refreshToken) throw new Error("access token expired and no refresh token; re-run with --auth");
+    if (!tokens.refreshToken) throw new Error(isFriendBackend() ? `the Google Calendar connection has expired — ${FRIEND_CONNECT}` : "access token expired and no refresh token; re-run with --auth");
     return refreshAccessToken(creds, tokens);
   }
   return tokens.accessToken;
@@ -278,12 +283,19 @@ function classify(ev, rules = [], childcareMarkers = []) {
 }
 
 async function main() {
-  const creds = readCredentials();    // throws helpful error if missing
+  let creds;
+  try {
+    creds = readCredentials();        // throws helpful error if missing
+  } catch (e) {
+    // the helpful error is for the owner at a terminal: paths and env vars
+    if (isFriendBackend()) throw new Error(`Google Calendar is not connected — ${FRIEND_CONNECT}`);
+    throw e;
+  }
   console.log(`• creds source: ${creds.source}`);
 
   if (AUTH) {
     await authFlow(creds);
-    console.log(`✓ authorized — tokens saved to ~/.config/google/tokens.json`);
+    console.log(`✓ authorized — tokens saved to ${tokensPath()}`);
     return;
   }
 

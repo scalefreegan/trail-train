@@ -2,20 +2,31 @@
 // activity sync and the altitude-stream sync (sync-streams.mjs) refresh and reuse
 // the same token store instead of each rolling their own.
 //
-// Token store: ~/.config/strava-mcp/config.json (shared with strava-mcp).
+// Token store: ~/.config/strava-mcp/config.json (shared with strava-mcp), or
+// the same path under TRAIL_SECRETS_HOME (scripts/lib.mjs secretsHome()).
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
+import { isFriendBackend, secretsHome } from "./lib.mjs";
 
-export const CONFIG_PATH = path.join(os.homedir(), ".config", "strava-mcp", "config.json");
+/** Resolved per call, not at import: secretsHome() follows the environment. */
+export function configPath() {
+  return path.join(secretsHome(), ".config", "strava-mcp", "config.json");
+}
 
 export async function loadConfig() {
-  return JSON.parse(await fs.readFile(CONFIG_PATH, "utf8"));
+  try {
+    return JSON.parse(await fs.readFile(configPath(), "utf8"));
+  } catch (e) {
+    // A friend (behind the accounts gate) connects from the browser, and the
+    // raw ENOENT would show a path under the owner's home.
+    if (e.code === "ENOENT" && isFriendBackend()) throw new Error("Strava is not connected — connect Strava from settings → connections");
+    throw e;
+  }
 }
 
 export async function saveConfig(cfg) {
-  await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  await fs.writeFile(configPath(), JSON.stringify(cfg, null, 2));
 }
 
 /**

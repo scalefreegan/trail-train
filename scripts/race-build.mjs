@@ -39,7 +39,8 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, projectRoot, writeJsonAtomic, raceFileRef } from "./lib.mjs";
+import { fetchPublic } from "./safe-fetch.mjs";
 import { LOW_CONFIDENCE, matchAidStations, parseGpx } from "./aid-match.mjs";
 import { loadRaceFolderAt, raceDir, validateRaceJson } from "./race-config.mjs";
 import { collectUnresolved, draftValidationErrors, kebab } from "./race-intake.mjs";
@@ -94,7 +95,8 @@ function gpxCacheName(url) {
  */
 async function fetchGpx(url) {
   try {
-    const res = await fetch(url, {
+    // public addresses only on a friend's backend (scripts/safe-fetch.mjs)
+    const res = await fetchPublic(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(GPX_TIMEOUT_MS),
       // Same UA the intake fetch uses — some race sites 403 a bare fetch.
@@ -123,12 +125,12 @@ function validateForBuild(slug, race) {
     const unresolved = new Set(collectUnresolved(race));
     const { errors, excused } = draftValidationErrors(race, [...unresolved]);
     if (errors.length) {
-      throw new Error(`races/${slug}/race.json failed validation:\n  · ${errors.join("\n  · ")}`);
+      throw new Error(`${raceFileRef(slug)} failed validation:\n  · ${errors.join("\n  · ")}`);
     }
     return { unresolved, excused };
   }
   const { ok, errors } = validateRaceJson(race);
-  if (!ok) throw new Error(`races/${slug}/race.json failed validation:\n  · ${errors.join("\n  · ")}`);
+  if (!ok) throw new Error(`${raceFileRef(slug)} failed validation:\n  · ${errors.join("\n  · ")}`);
   return { unresolved: new Set(), excused: [] };
 }
 
@@ -511,7 +513,7 @@ async function main() {
 }
 
 // Only the CLI path runs on import — buildRace above is what the API calls.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.message || e}`);
     process.exit(1);

@@ -537,12 +537,22 @@ test('the real resync endpoint never spawns real syncs under the test harness', 
   if (!root) throw new Error('TRAIL_TEST_PROJECT_ROOT is unset — global setup did not run')
   const stravaPath = path.join(root, 'web', 'public', 'strava.json')
   const before = await fs.readFile(stravaPath, 'utf8')
+  // The coach step really runs (below) and rewrites coach.json from the canned
+  // agent reply, which is not a coach reply. Every later spec on this shared
+  // server reads the fixture's coach.json, so it goes back as it was.
+  const coachPath = path.join(root, 'web', 'public', 'coach.json')
+  const coachBefore = await fs.readFile(coachPath, 'utf8')
 
-  const [resp] = await Promise.all([
-    page.waitForResponse((r) => r.url().includes('/api/refresh') && r.request().method() === 'POST'),
-    page.getByRole('button', { name: /resync/i }).click(),
-  ])
-  const body = await resp.text()
+  let body: string
+  try {
+    const [resp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/refresh') && r.request().method() === 'POST'),
+      page.getByRole('button', { name: /resync/i }).click(),
+    ])
+    body = await resp.text()
+  } finally {
+    await fs.writeFile(coachPath, coachBefore)
+  }
 
   // Every faked step's own SSE log line says so, in the same event shape a
   // real script's stdout line would have used — never left silently blank.
@@ -552,8 +562,11 @@ test('the real resync endpoint never spawns real syncs under the test harness', 
     )
   }
   // coach is NOT faked here — it ran (safely, via its own TRAIL_FAKE_AGENT
-  // seam) rather than being silently dropped from the step sequence.
+  // seam) rather than being silently dropped from the step sequence. Its own
+  // log line proves main() ran: started by the root's symlinked scripts/
+  // path, it used to exit 0 having done nothing.
   expect(body).toContain('"id":"coach"')
+  expect(body).toMatch(/"id":"coach","line":"[^"]*computing facts/)
 
   await expect(page.getByRole('button', { name: /resync/i })).not.toHaveText(/syncing/i)
 

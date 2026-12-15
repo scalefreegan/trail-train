@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { friendlyFetchError, inputStyle, useDialog } from "./dialogChrome";
+import { addAgain, refusedUploads, singleUse } from "./uploads";
 
 /* The tune-up quick form (PRD-v2 §3) — the dialog behind the switcher's
    "↳ Add tune-up…" row.
@@ -46,6 +47,8 @@ const tuneUpDraftKey = (parentSlug: string) => `bc.tuneUpDraft.${parentSlug}`;
 type TuneUpDraft = {
   name: string; date: string; distance: string; gain: string; timezone: string;
   gpx: { name: string; path: string; bytes: number } | null;
+  /** the name of a GPX an attempt used up, still to be added again */
+  gpxUsed?: string;
 };
 const tuneUpDraftHasContent = (d: TuneUpDraft): boolean =>
   Boolean(d.name.trim() || d.date.trim() || d.distance.trim() || d.gain.trim() || d.timezone.trim() || d.gpx);
@@ -58,7 +61,7 @@ const readTuneUpDraft = (parentSlug: string): TuneUpDraft | null => {
     const d = JSON.parse(raw) as Partial<TuneUpDraft>;
     const normalized: TuneUpDraft = {
       name: d.name ?? "", date: d.date ?? "", distance: d.distance ?? "", gain: d.gain ?? "",
-      timezone: d.timezone ?? "", gpx: d.gpx ?? null,
+      timezone: d.timezone ?? "", gpx: d.gpx ?? null, gpxUsed: d.gpxUsed ?? "",
     };
     return tuneUpDraftHasContent(normalized) ? normalized : null;
   } catch {
@@ -96,6 +99,7 @@ export function AddTuneUp({ parentSlug, parentName, parentTimezone, parentDate, 
   const [gain, setGain] = useState(() => readTuneUpDraft(parentSlug)?.gain ?? "");
   const [timezone, setTimezone] = useState(() => readTuneUpDraft(parentSlug)?.timezone ?? "");
   const [gpx, setGpx] = useState<{ name: string; path: string; bytes: number } | null>(() => readTuneUpDraft(parentSlug)?.gpx ?? null);
+  const [gpxUsed, setGpxUsed] = useState(() => readTuneUpDraft(parentSlug)?.gpxUsed ?? "");
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,12 +121,12 @@ export function AddTuneUp({ parentSlug, parentName, parentTimezone, parentDate, 
   // actually written (see submit(), below).
   useEffect(() => {
     try {
-      const draft: TuneUpDraft = { name, date, distance, gain, timezone, gpx };
+      const draft: TuneUpDraft = { name, date, distance, gain, timezone, gpx, gpxUsed };
       const key = tuneUpDraftKey(parentSlug);
       if (tuneUpDraftHasContent(draft)) localStorage.setItem(key, JSON.stringify(draft));
       else localStorage.removeItem(key);
     } catch { /* private browsing / storage disabled — best-effort only */ }
-  }, [parentSlug, name, date, distance, gain, timezone, gpx]);
+  }, [parentSlug, name, date, distance, gain, timezone, gpx, gpxUsed]);
 
   const distanceNum = Number(distance);
   const gainNum = Number(gain);
@@ -196,6 +200,7 @@ export function AddTuneUp({ parentSlug, parentName, parentTimezone, parentDate, 
       const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
       setGpx(body as { name: string; path: string; bytes: number });
+      setGpxUsed("");
     } catch (e) {
       setError(friendlyFetchError(e));
     } finally {
@@ -234,7 +239,17 @@ export function AddTuneUp({ parentSlug, parentName, parentTimezone, parentDate, 
         }),
       });
       const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
+      if (!res.ok) {
+        const message = (body as { error?: string }).error ?? `HTTP ${res.status}`;
+        // these are answers the create itself gives, having used the file up;
+        // anything else (signed out, gate down) never reached it
+        if (gpx && singleUse(gpx) && ([400, 404, 409, 500].includes(res.status))) {
+          setGpx(null);
+          setGpxUsed(gpx.name);
+          if (refusedUploads(message, [gpx]).length) throw new Error(addAgain([gpx.name]));
+        }
+        throw new Error(message);
+      }
       const created = body as CreateResult;
       // The folder is on disk from here on, whatever the course build says —
       // the draft's job (surviving an accidental close before this point) is
@@ -411,6 +426,9 @@ export function AddTuneUp({ parentSlug, parentName, parentTimezone, parentDate, 
                         ? `${gpx.name} · ${(gpx.bytes / 1024).toFixed(0)} kB — the course builds with the folder`
                         : "without one the tune-up has a finish line and no profile: ETAs need a course"}
                   </span>
+                  {gpxUsed && !gpx && !uploading && (
+                    <p role="status" style={{ fontSize: 11, color: "var(--lamp)", margin: "8px 0 0", lineHeight: 1.45 }}>{addAgain([gpxUsed])}</p>
+                  )}
                 </div>
               </div>
 

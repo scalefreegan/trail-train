@@ -1,5 +1,9 @@
 # Dependencies
 node_modules/
+# The gate's own install (gate/package.json). No trailing slash on purpose:
+# `dir/` matches only a real folder, so a symlinked node_modules would slip
+# past the rule above and be committed as a link.
+gate/node_modules
 
 # Build output
 web/dist/
@@ -84,6 +88,11 @@ config/goals.json
 # Athlete profile (name, location, local trails). The committed file is the
 # example with generic placeholders; copy it to profile.json and personalize.
 config/profile.json
+
+# Per-root runtime state the app keeps for itself — today the daily AI-run
+# counter (scripts/agent-run.mjs claimAgentRun, TRAIL_AGENT_DAILY_CAP) and its
+# lockfile. Machine-local bookkeeping, never content.
+.trail/
 
 # Defense-in-depth: never let a stray in-repo backup folder leak snapshots.
 backups/

@@ -28,6 +28,7 @@ import { createPortal } from "react-dom";
 import { useRefresh } from "../data";
 import { Backdrop, Block, Eyebrow, Hint, StageList } from "./RaceIntake";
 import { inputStyle, runStage, useDialog, type StageRow, type StageState } from "./dialogChrome";
+import { addAgain, refusedUploads, singleUse } from "./uploads";
 
 /* ------------------------------------------------------------------ */
 /*  Shapes                                                             */
@@ -141,6 +142,8 @@ export default function RaceRefresh({ slug, name, onClose }: {
   const [notes, setNotes] = useState("");
   const [uploads, setUploads] = useState<{ name: string; path: string; bytes: number }[]>([]);
   const [uploading, setUploading] = useState(false);
+  /* names of files the backend has used up, to be added again for another run */
+  const [usedUp, setUsedUp] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState<null | "accept" | "reject">(null);
   const [stageState, setStageState] = useState<Record<string, StageState>>({});
@@ -179,6 +182,7 @@ export default function RaceRefresh({ slug, name, onClose }: {
         if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
         const saved = body as { name: string; path: string; bytes: number };
         setUploads((prev) => [...prev.filter((u) => u.path !== saved.path), saved]);
+        setUsedUp((prev) => prev.filter((n) => n !== saved.name));
       }
     } catch (e) {
       setError((e as Error).message);
@@ -198,6 +202,12 @@ export default function RaceRefresh({ slug, name, onClose }: {
     /* Which stage the sub-events belong to: runRefresh brackets each stage
        with its own step, and everything between them is that stage talking. */
     let current = "intake";
+    let accepted = false;
+    const drop = (gone: typeof uploads) => {
+      if (gone.length === 0) return;
+      setUploads((prev) => prev.filter((u) => !gone.some((g) => g.path === u.path)));
+      setUsedUp(gone.map((g) => g.name));
+    };
 
     try {
       const done = await runStage("/api/race-intake/refresh", {
@@ -214,7 +224,7 @@ export default function RaceRefresh({ slug, name, onClose }: {
         } else if (e.kind === "step" && e.status === "start" && e.label) {
           setStageLog((p) => ({ ...p, [current]: e.label as string }));
         }
-      }, ctrl.signal);
+      }, ctrl.signal, () => { accepted = true; });
       setDiff(done.diff as RefreshDiff);
     } catch (e) {
       setStageState((p) => {
@@ -223,8 +233,12 @@ export default function RaceRefresh({ slug, name, onClose }: {
         for (const s of STAGES) if (next[s.id] === "pending") next[s.id] = "skipped";
         return next;
       });
-      setError((e as Error).message);
+      const message = (e as Error).message;
+      const refused = refusedUploads(message, uploads);
+      setError(refused.length ? null : message);
+      drop(refused);
     } finally {
+      if (accepted) drop(uploads.filter(singleUse));
       setRunning(false);
       abortRef.current = null;
     }
@@ -312,6 +326,7 @@ export default function RaceRefresh({ slug, name, onClose }: {
                     ))}
                   </div>
                 )}
+                {usedUp.length > 0 && <p role="status" style={{ fontSize: 11, color: "var(--lamp)", margin: "8px 0 0", lineHeight: 1.45 }}>{addAgain(usedUp)}</p>}
               </Block>
               <Block>
                 <Eyebrow>what changed, if you know</Eyebrow>

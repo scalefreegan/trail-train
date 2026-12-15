@@ -28,8 +28,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { arg, projectRoot, writeJsonAtomic } from "./lib.mjs";
+import { arg, isMainModule, keptReplyNote, projectRoot, raceFileRef, writeJsonAtomic } from "./lib.mjs";
 import { loadRaceFolder, loadRaceFolderAt, raceDir } from "./race-config.mjs";
 import { runClaudeJson, extractJson, agentModel } from "./agent-run.mjs";
 import { loadFactsFromRoot } from "./facts.mjs";
@@ -1107,8 +1106,8 @@ export async function planRace({
     !Number.isNaN(Date.parse(`${race.date}T00:00:00Z`)) && !dateUnresolved;
   if (!hasConfirmedDate && !allowDateless && !dryRun) {
     const msg = race.date && dateUnresolved
-      ? `races/${slug}/race.json's date (${race.date}) is still listed in unresolved — confirm it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`
-      : `races/${slug}/race.json has no date — fill it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`;
+      ? `${raceFileRef(slug)}'s date (${race.date}) is still listed in unresolved — confirm it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`
+      : `${raceFileRef(slug)} has no date — fill it in the review screen first (or pass allowDateless to plan nutrition and notes without a block)`;
     step("load", "error", { message: msg });
     throw new Error(msg);
   }
@@ -1141,6 +1140,7 @@ export async function planRace({
     maxTurns,
     timeoutSec,
     cwd: root,
+    root,
     model,
     retryNudge: "\n\nIMPORTANT: the previous attempt ran out of tool calls before answering. Do NOT read anything else. Return the JSON object NOW from what you already have, naming anything you could not ground in \"unresolved\".",
     retryMaxTurns: 3,
@@ -1167,7 +1167,7 @@ export async function planRace({
   } catch (e) {
     const where = await parkFailedPlan(e.message);
     step("validate", "error", { message: e.message });
-    throw new Error(`plan agent did not return JSON: ${e.message}\n(raw agent output saved to ${where})`);
+    throw new Error(`plan agent did not return JSON: ${e.message}\n${keptReplyNote(where)}`);
   }
   const check = validatePlanOutput(out, race, { window });
   warnings.push(...check.warnings);
@@ -1175,7 +1175,7 @@ export async function planRace({
   if (!check.ok) {
     const where = await parkFailedPlan(check.errors.join("; "));
     step("validate", "error", { message: check.errors.join("; ") });
-    throw new Error(`plan agent output failed the contract:\n  · ${check.errors.join("\n  · ")}\n(raw agent output saved to ${where})`);
+    throw new Error(`plan agent output failed the contract:\n  · ${check.errors.join("\n  · ")}\n${keptReplyNote(where)}`);
   }
   step("validate", "done", { unresolved: check.unresolved.length });
 
@@ -1308,7 +1308,7 @@ async function main() {
   for (const w of result.warnings) console.log(`  ⚠ ${w}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(`✗ ${e.message || e}`);
     process.exit(1);
