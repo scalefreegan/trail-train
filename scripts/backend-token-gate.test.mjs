@@ -37,7 +37,7 @@ try {
 }
 
 test("a friend's requests and HMR socket pass through the real gate to a backend that demands its token", { skip: gate ? false : "run `npm ci` in gate/ first", timeout: 180_000 }, async (t) => {
-  const { CHECKOUT, FRIEND, createGate, createSupervisor, viteCommand, watchConfig, createConnector, makeVerifier, openStore, googleStandIn, writeGateJson, request, cookieValue } = gate;
+  const { CHECKOUT, FRIEND, createGate, createSupervisor, viteCommand, watchConfig, createConnector, makeVerifier, openStore, googleStandIn, writeGateJson, request, cookieValue, pageNonce, nonceCookieHeader } = gate;
   const tmp = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), "trail-token-gate-")));
   // backendSpec inherits this process's environment (node --test runs each
   // file in its own process): no real HOME, no real syncs.
@@ -73,9 +73,9 @@ test("a friend's requests and HMR socket pass through the real gate to a backend
 
   const host = `localhost:${port}`;
   const login = await request(port, { path: "/__gate/login", headers: { host } });
-  const nonce = cookieValue(login.headers["set-cookie"], "tt_nonce");
+  const nonce = pageNonce(login.headers["set-cookie"]);
   const credential = await google.token({ nonce, email: FRIEND, sub: "friend-sub" });
-  const signedIn = await request(port, { method: "POST", path: "/__gate/google", headers: { host, origin, "content-type": "application/json", cookie: `tt_nonce=${nonce}` }, body: { credential } });
+  const signedIn = await request(port, { method: "POST", path: "/__gate/google", headers: { host, origin, "content-type": "application/json", cookie: nonceCookieHeader(nonce) }, body: { credential } });
   const cookie = `tt_session=${cookieValue(signedIn.headers["set-cookie"], "tt_session")}`;
 
   for (const p of ["/", "/api/settings", "/@vite/client", "/src/main.tsx"]) {
